@@ -28,6 +28,7 @@ export interface AudioScene {
 interface MonsterVoice {
   nextStep: number;
   nextGrowl: number;
+  nextBreath: number;
   state: EntityState;
 }
 
@@ -53,6 +54,7 @@ export class AudioManager {
   private nextHeartbeat = 0;
   private nextAmbient = 0;
   private nextHum = 0;
+  private nextOwnBreath = 0;
   private readonly nextHumanStep = new Map<string, number>();
   /** Own steps are counted by the way walked, so they always fit the picture. */
   private readonly stride = { x: 0, z: 0, distance: 0, speed: 0 };
@@ -90,6 +92,9 @@ export class AudioManager {
     this.updateHumans(humans, sectionType, now);
     if (scene.isRiding) {
       this.updateRide(now);
+    }
+    if (isPlaying && scene.role === "Monster" && now >= this.nextOwnBreath) {
+      this.nextOwnBreath = now + this.breathe(now, "Normal", 0.22);
     }
     if (!isPlaying) {
       this.nextAmbient = now + AMBIENT_PAUSE.min;
@@ -176,6 +181,18 @@ export class AudioManager {
     this.tone(now + 0.1, { type: "sawtooth", from: isClosing ? 420 : 340, to: isClosing ? 350 : 460, duration: 0.7, volume: 0.05, point, wobble: 19, resonance: 1500 });
     this.burst(now + 0.88, { frequency: 260, duration: 0.22, volume: isClosing ? 2.4 : 1.6, point });
     this.tone(now + 0.88, { type: "triangle", from: 240, to: 190, duration: 0.35, volume: 0.18, point });
+  }
+
+  /** Doors bang one after another all over the floor. */
+  public doorsSlam(): void {
+    const now = this.context?.currentTime ?? 0;
+    let delay = 0.35;
+    for (let door = 0; door < 6; door += 1) {
+      const volume = 4 / (1 + door * 0.45);
+      this.burst(now + delay, { frequency: 170, duration: 0.35, volume });
+      this.burst(now + delay, { frequency: 900, duration: 0.05, volume: volume * 0.4 });
+      delay += 0.1 + Math.random() * 0.22;
+    }
   }
 
   public fuseBurns(): void {
@@ -329,7 +346,7 @@ export class AudioManager {
   private updateVoice(monster: AudibleMonster, now: number, isPrey: boolean): void {
     let voice = this.voices.get(monster.id);
     if (voice === undefined) {
-      voice = { nextStep: now, nextGrowl: now + 0.4, state: "Normal" };
+      voice = { nextStep: now, nextGrowl: now + 0.4, nextBreath: now, state: "Normal" };
       this.voices.set(monster.id, voice);
     }
     const point = monster.position;
@@ -346,10 +363,34 @@ export class AudioManager {
       this.burst(now, { frequency: 95, duration: 0.13, volume: 1.9, point });
       voice.nextStep = now + Math.max(0.24, 1.25 / monster.speed);
     }
+    if (now >= voice.nextBreath) {
+      voice.nextBreath = now + this.breathe(now, monster.state, 1, point);
+    }
     if (now >= voice.nextGrowl) {
       this.tone(now, { type: "sawtooth", from: 58, to: 41, duration: 1.2, volume: 0.3, point, wobble: 13 });
       voice.nextGrowl = now + 2.4 + Math.random() * 3;
     }
+  }
+
+  /**
+   * One wet breath through a broken nose: a sniffing inhale and a rattling exhale. It never stops, so a monster which
+   * stands still in the dark can be heard too. Returns the time until the next breath.
+   */
+  private breathe(at: number, state: EntityState, volume: number, point?: Point): number {
+    const pace = (state === "Normal" ? 1 : state === "Chasing" ? 0.5 : 0.3) * (0.9 + Math.random() * 0.25);
+    const strength = volume * (state === "Chasing" ? 2.7 : 1.7);
+    const inhale = 0.75 * pace;
+    const exhale = 1.1 * pace;
+    // The nose lets the air in by jerks.
+    for (let sniff = 0; sniff < 3; sniff += 1) {
+      this.burst(at + (sniff * inhale) / 3, {
+        frequency: 1250 + sniff * 170, resonance: 1.6, duration: inhale / 2, volume: strength * (0.5 + sniff * 0.2), attack: inhale / 5, point,
+      });
+    }
+    const out = at + inhale + 0.12 * pace;
+    this.burst(out, { frequency: 560, resonance: 1.3, duration: exhale, volume: strength * 1.2, attack: exhale * 0.25, point });
+    this.tone(out, { type: "sawtooth", from: 74, to: 52, duration: exhale, volume: volume * 0.5, wobble: 21, resonance: 420, attack: exhale * 0.25, point });
+    return inhale + exhale + 0.55 * pace;
   }
 
   private unlock(): void {
@@ -375,14 +416,18 @@ export class AudioManager {
     this.tone(at, { type: "sine", from: frequency * 1.6, to: frequency, duration: 0.16, volume });
   }
 
-  private burst(at: number, options: { frequency: number; duration: number; volume: number; point?: Point | undefined; attack?: number }): void {
+  private burst(at: number, options: { frequency: number; duration: number; volume: number; point?: Point | undefined; attack?: number;
+    /** Sharpness of a band around the frequency; without it everything below the frequency sounds. */
+    resonance?: number;
+  }): void {
     if (this.context === null || this.noise === null) {
       return;
     }
     const source = this.context.createBufferSource();
     source.buffer = this.noise;
     const filter = this.context.createBiquadFilter();
-    filter.type = "lowpass";
+    filter.type = options.resonance === undefined ? "lowpass" : "bandpass";
+    filter.Q.value = options.resonance ?? 1;
     filter.frequency.value = options.frequency;
     source.connect(filter);
     this.play(filter, at, options);

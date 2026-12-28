@@ -79,39 +79,15 @@ public sealed class MonsterTests
     }
 
     [Fact]
-    public void FlashlightBlindsOnlyInTheConeAndLeavesProtection()
+    public void LightFreezesAMonsterInTheConeAndThenFrightensIt()
     {
         var condition = new MonsterCondition(Balance);
-        var monster = new Vector3(0f, 0f, -5f);
-        const float FacingHuman = MathF.PI;
         var human = new HumanPresence("h", "s", Vector3.Zero, 0f, 0f, FlashlightOn: true, IsRunning: false);
 
-        Advance(condition, 1f, human with { Yaw = 0.5f });
+        Advance(1f, human with { Yaw = 0.5f });
         Assert.False(condition.IsBlinded);
-        Advance(condition, 1f, human with { FlashlightOn = false });
+        Advance(1f, human with { FlashlightOn = false });
         Assert.False(condition.IsBlinded);
-
-        Advance(condition, 0.5f, human);
-        Assert.True(condition.IsBlinded);
-        Advance(condition, Balance.BlindSeconds + 1f, human);
-        Assert.False(condition.IsBlinded);
-        Advance(condition, Balance.BlindProtectionSeconds, human);
-        Assert.True(condition.IsBlinded);
-
-        void Advance(MonsterCondition target, float seconds, HumanPresence presence)
-        {
-            for (float time = 0f; time < seconds; time += MovementSimulator.StepSeconds)
-            {
-                target.Update(MovementSimulator.StepSeconds, "s", monster, FacingHuman, [presence]);
-            }
-        }
-    }
-
-    [Fact]
-    public void LightFreezesAnAiMonsterAndThenPutsItToFlight()
-    {
-        var condition = new MonsterCondition(Balance, freezesInLight: true);
-        var human = new HumanPresence("h", "s", Vector3.Zero, 0f, 0f, FlashlightOn: true, IsRunning: false);
 
         Advance(0.3f, human); // Its back is turned to the light; that does not matter.
         Assert.True(condition.IsBlinded);

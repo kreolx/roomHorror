@@ -35,37 +35,22 @@ public sealed record GameBalanceConfig
     /// <summary>Gets how long a monster cannot catch anyone after a catch or a transformation.</summary>
     public float CatchCooldownSeconds { get; init; } = 4f;
 
-    /// <summary>Gets the range at which a flashlight blinds.</summary>
-    public float BlindRange { get; init; } = 8f;
-
-    /// <summary>Gets the half-angle of the blinding cone in degrees.</summary>
-    public float BlindHalfAngleDegrees { get; init; } = 15f;
-
-    /// <summary>Gets how long the light must stay on the face of a monster to blind it.</summary>
-    public float BlindExposureSeconds { get; init; } = 0.4f;
-
-    /// <summary>Gets how long a monster stays blinded.</summary>
-    public float BlindSeconds { get; init; } = 3f;
-
-    /// <summary>Gets the immunity after recovering, which prevents endless blinding.</summary>
-    public float BlindProtectionSeconds { get; init; } = 6f;
-
-    /// <summary>Gets the range at which a flashlight freezes an AI monster.</summary>
+    /// <summary>Gets the range at which a flashlight freezes a monster.</summary>
     public float FreezeRange { get; init; } = 10f;
 
     /// <summary>Gets the half-angle of the freezing cone in degrees; it is a little narrower than the visible light.</summary>
     public float FreezeHalfAngleDegrees { get; init; } = 22f;
 
-    /// <summary>Gets how long the light must touch an AI monster to freeze it.</summary>
+    /// <summary>Gets how long the light must touch a monster to freeze it.</summary>
     public float FreezeExposureSeconds { get; init; } = 0.15f;
 
-    /// <summary>Gets how long an AI monster stays frozen after the light has left it.</summary>
+    /// <summary>Gets how long a monster stays frozen after the light has left it.</summary>
     public float FreezeLingerSeconds { get; init; } = 2.5f;
 
-    /// <summary>Gets how much light in one freeze makes an AI monster run away.</summary>
+    /// <summary>Gets how much light in one freeze frightens a monster.</summary>
     public float FrightExposureSeconds { get; init; } = 3f;
 
-    /// <summary>Gets how long a frightened monster runs away without noticing or catching anyone.</summary>
+    /// <summary>Gets how long a frightened monster cannot catch anyone and does not react to light; an AI monster runs away.</summary>
     public float FrightSeconds { get; init; } = 8f;
 
     /// <summary>Gets the speed of a chasing AI monster relative to a human, who can therefore gain distance.</summary>

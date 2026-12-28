@@ -144,6 +144,28 @@ public sealed class DoorStateMachine
         }
     }
 
+    /// <summary>
+    /// Starts closing every open door of a floor. Held and obstructed doors stay open until they are released.
+    /// </summary>
+    /// <param name="floor">The one-based floor number.</param>
+    /// <returns>The number of doors which were open.</returns>
+    public int CloseFloor(int floor)
+    {
+        BlockingBody[] bodies = GetBodies();
+        DoorLink[] links = _phaseElapsed.Keys
+            .Order(StringComparer.Ordinal)
+            .Select(linkId => _world.Links[linkId])
+            .Where(link => GetState(link) is DoorState.Open or DoorState.Opening &&
+                _world.Sections[_world.Endpoints[link.EndpointAId].SectionId].FloorNumber == floor)
+            .ToArray();
+        foreach (DoorLink link in links)
+        {
+            StartClosing(link, bodies);
+        }
+
+        return links.Length;
+    }
+
     /// <summary>Updates the continuous hold state for one side of a door.</summary>
     /// <param name="endpointId">The endpoint identifier.</param>
     /// <param name="isHeld">Whether the door is currently held.</param>

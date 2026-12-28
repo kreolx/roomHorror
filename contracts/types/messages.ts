@@ -82,7 +82,7 @@ export type MatchState = "Waiting" | "Loading" | "Running" | "Finished";
 export type PlayerRole = "Human" | "Monster";
 export type PlayerStatus = "Active" | "Caught" | "Escaped" | "Left";
 export type EntityState = "Normal" | "Chasing" | "Blinded";
-export type SoundKind = "DoorKnock" | "FuseBurned";
+export type SoundKind = "DoorKnock" | "FuseBurned" | "DoorsSlam";
 export type CatchChoice = "BecomeMonster" | "ReturnToLobby";
 export type DoorInteractAction = "open" | "close";
 export type ElevatorDirection = "up" | "down";
@@ -201,8 +201,10 @@ export interface PlayerStatePayload {
   flashlightOn: boolean;
   /** From 0 to 100; at 0 the flashlight switches itself off. */
   flashlightCharge: number;
-  /** Remaining blindness of a player who is a monster. */
+  /** Above zero while the light keeps a player who is a monster frozen. */
   blindedSeconds: number;
+  /** Above zero while such a player ignores light but cannot catch. */
+  frightenedSeconds: number;
   /** Integer; humans who are still playing or choosing after a catch. */
   humansRemaining: number;
 }

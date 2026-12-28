@@ -142,6 +142,8 @@ function bootstrap(): void {
   let noticeSecondsRemaining = 0;
   let heldDoorId: string | null = null;
   let rideSeconds = 0;
+  let isFrozen = false;
+  let frightenedSeconds = 0;
 
   const showNotice = (text: string, seconds = 2.5): void => {
     notice = text;
@@ -177,6 +179,8 @@ function bootstrap(): void {
     joinedRoom = null;
     heldDoorId = null;
     rideSeconds = 0;
+    isFrozen = false;
+    frightenedSeconds = 0;
     playerStatus = "Active";
     flashlightOn = false;
     overlay.hide();
@@ -335,6 +339,11 @@ function bootstrap(): void {
     if (message.payload.sound === "FuseBurned") {
       audio.fuseBurns();
       showNotice("The fuse has burned out. Find another one on this floor.", 5);
+    } else if (message.payload.sound === "DoorsSlam") {
+      audio.doorsSlam();
+      showNotice(role === "Human"
+        ? "Someone took a fuse. All doors are closing! Hold E at a door to keep it open."
+        : "Someone took a fuse. All doors are closing!", 5);
     } else if (message.payload.sectionId === controller.sectionId) {
       audio.knock(message.payload.localPosition);
     }
@@ -393,6 +402,8 @@ function bootstrap(): void {
     if (message.payload.playerId === joinedRoom?.playerId) {
       humansRemaining = message.payload.humansRemaining;
       overlay.setGlare(message.payload.blindedSeconds);
+      isFrozen = message.payload.blindedSeconds > 0;
+      frightenedSeconds = message.payload.frightenedSeconds;
       controller.reconcile(message.payload, sections.movementWorld());
       setPlayerStatus(message.payload.status);
       if (message.payload.flashlightCharge === 0 && flashlightOn) {
@@ -565,7 +576,11 @@ function bootstrap(): void {
       notice = "";
     }
     let interactionPrompt = notice;
-    if (interactionPrompt === "" && atStreetExit) {
+    if (isFrozen) {
+      interactionPrompt = "The light has frozen you";
+    } else if (frightenedSeconds > 0) {
+      interactionPrompt = `The light burns. You cannot catch for ${Math.ceil(frightenedSeconds)} s`;
+    } else if (interactionPrompt === "" && atStreetExit) {
       interactionPrompt = `${snapshot.touchActive ? "INTERACT" : "E"} · Run outside`;
     } else if (interactionPrompt === "" && targetItemId !== null) {
       interactionPrompt = `${snapshot.touchActive ? "INTERACT" : "E"} · Take the fuse`;

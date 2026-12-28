@@ -380,7 +380,7 @@ public sealed class MatchOrchestrator : IDisposable
 
     private CommandOutcome HandleDoorInteract(PlayerSession player, MessageEnvelope envelope)
     {
-        if (GetInactiveRejection(player) is { } inactive)
+        if (GetImmobileRejection(player) is { } inactive)
         {
             return inactive;
         }
@@ -436,6 +436,11 @@ public sealed class MatchOrchestrator : IDisposable
             return CommandOutcome.Applied();
         }
 
+        if (GetImmobileRejection(player) is { } frozen)
+        {
+            return frozen;
+        }
+
         if (!TryGetInteractableDoor(player, payload.EndpointId, out DoorEndpoint? door, out CommandOutcome? rejection))
         {
             return rejection;
@@ -454,7 +459,7 @@ public sealed class MatchOrchestrator : IDisposable
 
     private CommandOutcome HandleElevatorRequest(PlayerSession player, MessageEnvelope envelope)
     {
-        if (GetInactiveRejection(player) is { } inactive)
+        if (GetImmobileRejection(player) is { } inactive)
         {
             return inactive;
         }
@@ -577,7 +582,23 @@ public sealed class MatchOrchestrator : IDisposable
 
         SetCarriedFuse(player, fuse.Id);
         PublishItem(fuse, isAvailable: false);
+        SlamDoors(player.CurrentFloor);
         return CommandOutcome.Applied();
+    }
+
+    /// <summary>The house does not give a fuse away: all doors of the floor close, except the ones somebody holds.</summary>
+    private void SlamDoors(int floor)
+    {
+        if (_simulation!.Doors.CloseFloor(floor) == 0)
+        {
+            return;
+        }
+
+        PublishDoorChanges();
+        foreach (PlayerSession player in _players.Values.Where(player => player.IsPresent && player.CurrentFloor == floor))
+        {
+            _events.Sound(player, SoundKind.DoorsSlam, player.CurrentSectionId, player.LocalPosition);
+        }
     }
 
     private CommandOutcome HandleCrateOpen(PlayerSession player, MessageEnvelope envelope)
@@ -855,6 +876,11 @@ public sealed class MatchOrchestrator : IDisposable
 
             string? caughtId = monster.MonsterCondition.Update(
                 MovementSimulator.StepSeconds, monster.CurrentSectionId, monster.LocalPosition, monster.Yaw, humans);
+            if (monster.MonsterCondition.IsBlinded)
+            {
+                ReleaseHold(monster);
+            }
+
             if (caughtId is not null)
             {
                 Catch(_players[caughtId], monster.PlayerId);
@@ -1029,6 +1055,9 @@ public sealed class MatchOrchestrator : IDisposable
     private void SendPlayerState(PlayerSession player) =>
         _events.PlayerState(player, _players.Values.Count(other => other.IsHumanInPlay));
 
+    private CommandOutcome? GetImmobileRejection(PlayerSession player) => GetInactiveRejection(player) ??
+        (player.MonsterCondition.IsBlinded ? CommandOutcome.Rejected("FROZEN", "You are frozen by the light.") : null);
+
     private CommandOutcome? GetInactiveRejection(PlayerSession player) =>
         Running is null ? MatchNotRunning()
         : player.Status != PlayerStatus.Active ? CommandOutcome.Rejected("PLAYER_NOT_ACTIVE", "The player cannot act now.")
@@ -1194,7 +1223,8 @@ public sealed class MatchOrchestrator : IDisposable
             SectionNode section = _simulation!.World.Sections[player.CurrentSectionId];
             MovementState before = player.Movement;
             player.Movement = MovementSimulator.Step(
-                section.SectionType, DoorsOf(section), before, player.Yaw, input.Intent, _balance, out DoorEndpoint? crossedDoor,
+                section.SectionType, DoorsOf(section), before, player.Yaw,
+                player.MonsterCondition.IsBlinded ? default : input.Intent, _balance, out DoorEndpoint? crossedDoor,
                 IsElevatorClosed(section.Id));
             player.IsRunning = player.Movement.Stamina < before.Stamina;
             if (player.Movement.Position != before.Position)

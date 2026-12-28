@@ -118,6 +118,7 @@ internal sealed class MatchEventSender(string matchId, EnvelopeSerializer serial
             FlashlightOn = player.FlashlightOn,
             FlashlightCharge = player.FlashlightCharge,
             BlindedSeconds = player.MonsterCondition.BlindRemaining,
+            FrightenedSeconds = player.MonsterCondition.FrightRemaining,
             HumansRemaining = humansRemaining
         });
 

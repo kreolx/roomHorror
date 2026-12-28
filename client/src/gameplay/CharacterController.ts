@@ -3,7 +3,7 @@ import type { InputSnapshot } from "../input/InputManager";
 import type { InputMovePayload, PlayerStatePayload } from "../network/messages";
 import type { QuaternionPayload, WorldPosition } from "../world/types";
 import { LOOK_SENSITIVITY, MAX_PITCH, MAX_STAMINA, STEP_SECONDS, stepMovement } from "./movement";
-import type { MovementState, MovementWorld } from "./movement";
+import type { MovementIntent, MovementState, MovementWorld } from "./movement";
 import { toYawPitch } from "./orientation";
 
 const EYE_HEIGHT = 1.62;
@@ -11,6 +11,7 @@ const MAX_PENDING_INPUTS = 60;
 /** Corrections above this distance are shown at once instead of being smoothed. */
 const MAX_SMOOTHED_ERROR = 1;
 const ERROR_DECAY_PER_SECOND = 12;
+const STANDING: MovementIntent = { forward: 0, strafe: 0, sprint: false };
 
 /**
  * First-person prediction. Input is sampled into fixed steps identical to the server's; every server state
@@ -33,6 +34,8 @@ export class CharacterController {
   private tick = 0;
   private lastTeleportRevision = -1;
   private currentSectionId = "";
+  /** A monster in the light can only look around. */
+  private isFrozen = false;
 
   public constructor(private readonly camera: PerspectiveCamera) {
     this.syncCamera();
@@ -53,6 +56,7 @@ export class CharacterController {
     this.pitch = 0;
     this.stamina = MAX_STAMINA;
     this.sprintExhausted = false;
+    this.isFrozen = false;
     this.lastTeleportRevision = -1;
     this.currentSectionId = "";
     this.moveTo(0, 0);
@@ -131,6 +135,7 @@ export class CharacterController {
     this.setOrientation(state.position.localRotation);
     this.stamina = state.stamina;
     this.sprintExhausted = state.sprintExhausted;
+    this.isFrozen = state.blindedSeconds > 0;
     for (const command of this.pending) {
       this.applyStep(command, world);
     }
@@ -154,7 +159,7 @@ export class CharacterController {
       z: this.position.z,
       stamina: this.stamina,
       sprintExhausted: this.sprintExhausted,
-    }, this.yaw, command);
+    }, this.yaw, this.isFrozen ? STANDING : command);
     this.position.set(next.x, 0, next.z);
     this.stamina = next.stamina;
     this.sprintExhausted = next.sprintExhausted;

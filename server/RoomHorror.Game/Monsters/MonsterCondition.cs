@@ -24,29 +24,28 @@ public readonly record struct HumanPresence(
 }
 
 /// <summary>
-/// Catching rules, identical for AI monsters and players who play as monsters, and the effect of light. An AI monster
-/// freezes for as long as it is lit and finally runs away. A player would only be bored by that, so a player is
-/// blinded for a fixed time and then protected for a while.
+/// Catching rules and the effect of light, identical for AI monsters and players who play as monsters. A monster freezes
+/// for as long as it is lit. Too much light frightens it: it can move again and ignores light, but catches nobody for
+/// a while. So nobody can be held in the light forever.
 /// </summary>
-public sealed class MonsterCondition(GameBalanceConfig config, bool freezesInLight = false)
+public sealed class MonsterCondition(GameBalanceConfig config)
 {
     private float _exposure;
-    private float _protection;
     private float _cooldown;
     private float _windup;
     private float _fear;
     private string? _windupTargetId;
 
-    /// <summary>Gets the remaining blindness in seconds.</summary>
+    /// <summary>Gets how long the monster stays frozen after the light has left it, in seconds.</summary>
     public float BlindRemaining { get; private set; }
 
-    /// <summary>Gets a value indicating whether the monster is blinded.</summary>
+    /// <summary>Gets a value indicating whether the light has frozen the monster: it cannot move, act and catch.</summary>
     public bool IsBlinded => BlindRemaining > 0f;
 
-    /// <summary>Gets the remaining time of the flight from the light in seconds.</summary>
+    /// <summary>Gets how long the monster still fears the light, in seconds.</summary>
     public float FrightRemaining { get; private set; }
 
-    /// <summary>Gets a value indicating whether the monster runs away from the light.</summary>
+    /// <summary>Gets a value indicating whether the monster is afraid: it ignores light and catches nobody.</summary>
     public bool IsFrightened => FrightRemaining > 0f;
 
     /// <summary>Gets a value indicating whether the monster is recovering after a catch.</summary>
@@ -61,17 +60,8 @@ public sealed class MonsterCondition(GameBalanceConfig config, bool freezesInLig
         float deltaSeconds, string sectionId, Vector3 position, float yaw, IReadOnlyList<HumanPresence> humans)
     {
         _cooldown = MathF.Max(0f, _cooldown - deltaSeconds);
-        if (freezesInLight)
-        {
-            UpdateFreeze(deltaSeconds, humans.Any(human => human.IsInSameSpace(sectionId, position) &&
-                IsLit(human, position, config.FreezeRange, config.FreezeHalfAngleDegrees)));
-        }
-        else
-        {
-            UpdateBlindness(deltaSeconds, humans.Any(human => human.IsInSameSpace(sectionId, position) &&
-                IsLit(human, position, config.BlindRange, config.BlindHalfAngleDegrees) &&
-                Vector3.Dot(SectionGeometry.Forward(yaw), Vector3.Normalize(human.Position - position)) > 0.3f));
-        }
+        UpdateFreeze(deltaSeconds, humans.Any(human => human.IsInSameSpace(sectionId, position) &&
+            IsLit(human, position, config.FreezeRange, config.FreezeHalfAngleDegrees)));
 
         string? targetId = IsBlinded || IsRecovering || IsFrightened ? null : FindReachable(sectionId, position, yaw, humans);
         _windup = targetId is not null && targetId == _windupTargetId ? _windup + deltaSeconds : 0f;
@@ -91,7 +81,7 @@ public sealed class MonsterCondition(GameBalanceConfig config, bool freezesInLig
         FrightRemaining = MathF.Max(0f, FrightRemaining - deltaSeconds);
         if (IsFrightened)
         {
-            return; // Light must not stop it from running away.
+            return; // Light must not stop it from getting away.
         }
 
         if (isLit)
@@ -119,29 +109,6 @@ public sealed class MonsterCondition(GameBalanceConfig config, bool freezesInLig
             _exposure = 0f;
             BlindRemaining = 0f;
             FrightRemaining = config.FrightSeconds;
-        }
-    }
-
-    private void UpdateBlindness(float deltaSeconds, bool isLit)
-    {
-        _protection = MathF.Max(0f, _protection - deltaSeconds);
-        if (IsBlinded)
-        {
-            BlindRemaining = MathF.Max(0f, BlindRemaining - deltaSeconds);
-            _protection = config.BlindProtectionSeconds;
-        }
-        else if (_protection <= 0f && isLit)
-        {
-            _exposure += deltaSeconds;
-            if (_exposure >= config.BlindExposureSeconds)
-            {
-                _exposure = 0f;
-                BlindRemaining = config.BlindSeconds;
-            }
-        }
-        else
-        {
-            _exposure = 0f;
         }
     }
 

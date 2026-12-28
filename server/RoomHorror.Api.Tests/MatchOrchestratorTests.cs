@@ -360,7 +360,7 @@ public sealed class MatchOrchestratorTests : IDisposable
         Send(player, "crate.open", new { crateId = CratesNear(player)[0] });
         WalkTo(player, 0, 0);
         FaceYaw(player, 0);
-        LeaveApartment(player, FindFuse(player));
+        LeaveApartment(player, FindFuse(player, join.RoomCode));
         WalkToZ(player, -18f);
         Send(player, "elevator.request", new { direction = "down" });
         AwaitArrival();
@@ -454,6 +454,32 @@ public sealed class MatchOrchestratorTests : IDisposable
         Send(monster, "elevator.request", new { direction = "down" });
         AwaitArrival();
         Assert.Equal("corridor:4", SectionOf(monster));
+    }
+
+    [Fact]
+    public void LightFreezesAPlayerMonsterUntilItIsFrightened()
+    {
+        (FakeConnection human, FakeConnection monster) = StartHumanAndMonster();
+        WalkToZ(human, (float)PositionOf(monster).GetProperty("z").GetDouble() - 6f);
+        FaceYaw(human, Math.PI);
+        Send(human, "flashlight.setEnabled", new { enabled = true });
+        for (int tick = 0; tick < 6; tick++)
+        {
+            _match.AdvanceTick();
+        }
+
+        double frozenAt = PositionOf(monster).GetProperty("z").GetDouble();
+        Walk(monster, 20);
+        Assert.Equal(frozenAt, PositionOf(monster).GetProperty("z").GetDouble());
+        Assert.True(monster.Last("player.state").GetProperty("blindedSeconds").GetSingle() > 0f);
+        Send(monster, "elevator.request", new { direction = "down" });
+        Assert.Equal("FROZEN", LastRejection(monster));
+
+        // Nobody is held forever: after three seconds of light it gets away, but it cannot catch.
+        Walk(monster, 80);
+        Assert.NotEqual(frozenAt, PositionOf(monster).GetProperty("z").GetDouble());
+        Assert.True(monster.Last("player.state").GetProperty("frightenedSeconds").GetSingle() > 0f);
+        Assert.Empty(human.All("player.caught"));
     }
 
     [Fact]
@@ -644,10 +670,17 @@ public sealed class MatchOrchestratorTests : IDisposable
         }
     }
 
-    /// <summary>Takes a fuse from the room behind the first one and comes back to the first one.</summary>
-    private string FindFuse(FakeConnection player)
+    /// <summary>
+    /// Takes a fuse from the room behind the first one and comes back to the first one. All doors close at that moment,
+    /// so a friend joins and holds the door to the corridor.
+    /// </summary>
+    private string FindFuse(FakeConnection player, string? roomCode = null)
     {
         string door = OpenNearestDoor(player);
+        FakeConnection friend = Connect(_lobby.JoinRoom(roomCode ?? _owner.RoomCode));
+        WalkToZ(friend, (float)PositionOf(player).GetProperty("z").GetDouble());
+        Send(friend, "door.hold", new { endpointId = door, hold = true });
+        Assert.Empty(friend.All("error.commandRejected"));
         Walk(player, 160);
         string firstRoom = SectionOf(player);
         Assert.DoesNotContain(player.All("item.state"), item => item.GetProperty("sectionId").GetString() == firstRoom);
@@ -657,9 +690,15 @@ public sealed class MatchOrchestratorTests : IDisposable
         Send(player, "door.interact", new { endpointId = $"{firstRoom}:door:1", action = "open" });
         Walk(player, 160);
         TakeFuseHere(player);
+        Assert.All(new[] { player, friend }, someone =>
+            Assert.Equal("DoorsSlam", someone.Last("world.sound").GetProperty("sound").GetString()));
         WalkTo(player, 0, 0);
         WalkTo(player, -1.3, 0);
         FaceYaw(player, Math.PI / 2);
+        string back = $"{SectionOf(player)}:door:0";
+        Assert.Equal("Closed", player.All("door.state").Last(state =>
+            state.GetProperty("endpointId").GetString() == back).GetProperty("state").GetString());
+        Send(player, "door.interact", new { endpointId = back, action = "open" });
         Walk(player, 40);
         Assert.Equal(firstRoom, SectionOf(player));
         return door;

@@ -24,7 +24,8 @@
           "type": "string",
           "enum": [
             "DoorKnock",
-            "FuseBurned"
+            "FuseBurned",
+            "DoorsSlam"
           ]
         },
         "sectionId": {

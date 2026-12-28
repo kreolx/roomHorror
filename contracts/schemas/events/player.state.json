@@ -25,6 +25,7 @@
         "flashlightOn",
         "flashlightCharge",
         "blindedSeconds",
+        "frightenedSeconds",
         "humansRemaining"
       ],
       "properties": {
@@ -62,6 +63,9 @@
           "type": "number"
         },
         "blindedSeconds": {
+          "type": "number"
+        },
+        "frightenedSeconds": {
           "type": "number"
         },
         "humansRemaining": {

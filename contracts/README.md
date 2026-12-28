@@ -161,7 +161,7 @@ These are used by payload schemas or the reference payload table:
 - `PlayerRole = "Human" | "Monster"`.
 - `PlayerStatus = "Active" | "Caught" | "Escaped" | "Left"`.
 - `EntityState = "Normal" | "Chasing" | "Blinded"`.
-- `SoundKind = "DoorKnock" | "FuseBurned"`.
+- `SoundKind = "DoorKnock" | "FuseBurned" | "DoorsSlam"`.
 - `CatchChoice = "BecomeMonster" | "ReturnToLobby"`.
 
 ## 5. Client -> Server commands
@@ -196,7 +196,7 @@ Every event uses `protocolVersion: 1`, its exact `type`, `matchId`, `serverTick`
 | `world.sectionPrepare` | `{ sectionId: string, sectionType: SectionType, templateId: string, doorEndpoints: DoorEndpointInfo[] }` | `events/world.sectionPrepare.json` | Tell the client to instantiate/prepare a section before use. |
 | `world.teleport` | `{ playerId: string, position: WorldPosition, teleportRevision: integer }` | `events/world.teleport.json` | Apply an authoritative section/local-transform transition. |
 | `entity.snapshot` | `{ entities: EntitySnapshot[] }` | `events/entity.snapshot.json` | Supply transforms and revisions of the **other** players and AI monsters in the recipient's section and in sections behind doors that are not closed. An entity missing from the list is not visible. |
-| `player.state` | `{ playerId: string, lastInputTick: integer, position: WorldPosition, teleportRevision: integer, stamina: number, sprintExhausted: boolean, status: PlayerStatus, flashlightOn: boolean, flashlightCharge: number, blindedSeconds: number, humansRemaining: integer }` | `events/player.state.json` | Acknowledge the recipient's own inputs up to `lastInputTick` with the state they produced. |
+| `player.state` | `{ playerId: string, lastInputTick: integer, position: WorldPosition, teleportRevision: integer, stamina: number, sprintExhausted: boolean, status: PlayerStatus, flashlightOn: boolean, flashlightCharge: number, blindedSeconds: number, frightenedSeconds: number, humansRemaining: integer }` | `events/player.state.json` | Acknowledge the recipient's own inputs up to `lastInputTick` with the state they produced. |
 | `door.state` | `{ endpointId: string, state: DoorState, revision: integer, linkId: string \| null }` | `events/door.state.json` | Publish door animation state and current link atomically. |
 | `elevator.state` | `{ elevatorId: string, floor: integer, state: ElevatorState, direction: "up" \| "down" \| null }` | `events/elevator.state.json` | Publish the state of one stop. `Moving` means closed doors there for the whole ride (4.4 s), `Idle` means open ones; `direction` is set only while moving. Occupants are teleported in the middle of the ride. |
 | `world.sound` | `{ sound: SoundKind, sectionId: string, localPosition: Vector3 }` | `events/world.sound.json` | A sound without a visible source in the recipient's section, such as a monster knocking from behind a closed door. |

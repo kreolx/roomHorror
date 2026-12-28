@@ -175,7 +175,10 @@ export interface PlayerStatePayload {
   flashlightOn: boolean;
   /** From 0 to 100. */
   flashlightCharge: number;
+  /** Above zero while the light keeps a monster frozen. */
   blindedSeconds: number;
+  /** Above zero while a monster ignores light but cannot catch. */
+  frightenedSeconds: number;
   humansRemaining: number;
 }
 

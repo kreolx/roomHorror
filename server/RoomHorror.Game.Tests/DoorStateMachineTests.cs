@@ -226,6 +226,27 @@ public sealed class DoorStateMachineTests
     }
 
     [Fact]
+    public void ClosingAFloorLeavesOnlyHeldDoorsOpen()
+    {
+        DoorFixture fixture = CreateFixture();
+        DoorEndpoint second = fixture.World.Floors[8].DoorEndpointIds
+            .Select(id => fixture.World.Endpoints[id]).First(door => door.LinkId is null);
+        Open(fixture.StateMachine, fixture.Door);
+        fixture.StateMachine.Interact(second.Id, DoorInteraction.Open);
+        fixture.StateMachine.SetHold(fixture.OtherDoor.Id, true);
+
+        Assert.Equal(0, fixture.StateMachine.CloseFloor(7));
+        Assert.Equal(2, fixture.StateMachine.CloseFloor(8));
+        fixture.StateMachine.Update(0.6d);
+        Assert.Equal(DoorState.Closed, second.State);
+        Assert.Equal(DoorState.Blocked, fixture.Door.State);
+
+        fixture.StateMachine.SetHold(fixture.OtherDoor.Id, false);
+        fixture.StateMachine.Update(0.6d);
+        Assert.Equal(DoorState.Closed, fixture.Door.State);
+    }
+
+    [Fact]
     public void BlockedDoorCanBeReopened()
     {
         DoorFixture fixture = CreateFixture();

@@ -41,7 +41,8 @@ public enum EntityState
 public enum SoundKind
 {
     DoorKnock,
-    FuseBurned
+    FuseBurned,
+    DoorsSlam
 }
 
 public enum CatchChoice
@@ -224,6 +225,7 @@ public sealed record PlayerStatePayload
     public required bool FlashlightOn { get; init; }
     public required float FlashlightCharge { get; init; }
     public required float BlindedSeconds { get; init; }
+    public required float FrightenedSeconds { get; init; }
     public required int HumansRemaining { get; init; }
 }
 

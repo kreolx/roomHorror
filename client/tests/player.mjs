@@ -142,7 +142,7 @@ export class Player {
 async function goThrough(player, door, inside) {
   const from = player.sectionId;
   await player.walkTo(...inside);
-  if (player.doors.get(door.id).state === "Closed") {
+  if (player.doors.get(door.id).state !== "Open") {
     player.send("door.interact", { endpointId: door.id, action: "open" });
     await until("a door to search opens", () => player.doors.get(door.id).state === "Open");
   }
@@ -150,8 +150,11 @@ async function goThrough(player, door, inside) {
   await sleep(200);
 }
 
-/** Opens the nearest unexplored corridor door, takes a fuse from a room behind the first one and comes back. */
-export async function fetchFuse(player) {
+/**
+ * Opens the nearest unexplored corridor door, takes a fuse from a room behind the first one and comes back. All doors
+ * close when the fuse is taken, so a friend has to hold the door to the corridor.
+ */
+export async function fetchFuse(player, friend) {
   for (let attempt = 0; attempt < 6; attempt += 1) {
     const door = player.world().doors
       .filter((candidate) => candidate.state === "Closed" && player.doors.get(candidate.id).linkId === null)
@@ -161,6 +164,9 @@ export async function fetchFuse(player) {
     await player.walkTo(0, door.z);
     player.send("door.interact", { endpointId: door.id, action: "open" });
     await until("a door to search opens", () => player.doors.get(door.id).state === "Open");
+    await friend.walkTo(0, Math.max(door.z, -16.3));
+    await friend.walkTo(0.4, door.z);
+    friend.send("door.hold", { endpointId: door.id, hold: true });
     for (let i = 0; i < 60 && player.sectionId === corridorId; i += 1) await player.step(1, { yaw: door.x < 0 ? Math.PI / 2 : -Math.PI / 2 });
     await sleep(200);
     await player.walkTo(0, 0);
@@ -177,6 +183,8 @@ export async function fetchFuse(player) {
       await sleep(200);
       player.send("item.pickup", { itemId: fuse.itemId });
       await until("the fuse is picked up", () => player.hasFuse);
+      await until("the doors slam and only the held one stays open", () => player.doors.get(back.id).state === "Closed"
+        && friend.sounds.includes("DoorsSlam") && friend.doors.get(door.id).state === "Blocked");
       await player.walkTo(0, 0);
     }
     await goThrough(player, back, [back.x * 0.5, back.z * 0.5]);
@@ -186,6 +194,7 @@ export async function fetchFuse(player) {
     for (let i = 0; i < 60 && player.sectionId !== corridorId; i += 1) await player.step(1, { yaw: Math.PI / 2 });
     await sleep(200);
     await player.walkTo(0, door.z);
+    friend.send("door.hold", { endpointId: door.id, hold: false });
     if (fuse !== undefined) return;
   }
   throw new Error("No fuse was found.");

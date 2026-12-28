@@ -32,7 +32,7 @@ public sealed class Monster
     internal Monster(string id, GameBalanceConfig config)
     {
         Id = id;
-        Condition = new MonsterCondition(config, freezesInLight: true);
+        Condition = new MonsterCondition(config);
         Movement = new MovementState(Vector3.Zero, config.StaminaMax, false);
     }
 

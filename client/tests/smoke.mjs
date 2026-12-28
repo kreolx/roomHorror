@@ -62,11 +62,15 @@ await until("separated players no longer see each other", () => a.entities.lengt
 
 // --- elevator: one fuse, one floor, even when the button is pressed twice
 await a.walkTo(0, door.z);
+const friend = await new Player().connect((await api(`/api/rooms/${owner.roomCode}/join`, { role: "Human" })).body);
+await until("a late player appears on the start floor", () => friend.sectionId === "corridor:10" && friend.matchState === "Running");
 const lastCode = () => a.rejections.at(-1)?.code;
 for (const floor of [9, 8]) {
-  await fetchFuse(a);
-  await a.walkTo(0, -16.3, { sprint: true });
-  await a.walkTo(0, -18.2);
+  await fetchFuse(a, friend);
+  await Promise.all([a, friend].map(async (p, index) => {
+    await p.walkTo(0, -16.3, { sprint: true });
+    await p.walkTo(0, -18.6 + index * 0.6);
+  }));
   await sleep(200);
   a.send("elevator.request", { direction: "down" });
   a.send("elevator.request", { direction: "down" });
@@ -77,6 +81,7 @@ for (const floor of [9, 8]) {
   a.send("elevator.request", { direction: "down" });
   await until("without a fuse it stays", () => lastCode() === "FUSE_REQUIRED");
   assert.equal(a.sectionId, `corridor:${floor}`);
+  await friend.walkTo(0, -16);
   await a.walkTo(0, -16.3);
 }
 
@@ -89,11 +94,6 @@ console.log(`Prediction error, metres: A ${a.maxError.toFixed(4)}, B ${b.maxErro
 assert.ok(Math.max(a.maxError, b.maxError) < 0.05, "client prediction must match the server");
 const unexpected = [...a.rejections, ...b.rejections].filter((r) => !["FUSE_REQUIRED", "ELEVATOR_BUSY"].includes(r.code));
 assert.deepEqual(unexpected, []);
-// --- a friend joins a match which is already running
-const friend = await new Player().connect((await api(`/api/rooms/${owner.roomCode}/join`, { role: "Human" })).body);
-await until("a late player appears on the start floor", () => friend.sectionId === "corridor:10" && friend.matchState === "Running");
-await friend.walkTo(0, 2);
-
 // --- escape
 const solo = (await api("/api/rooms", { role: "Human", startFloor: 1 })).body;
 const runner = await new Player().connect(solo);
