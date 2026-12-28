@@ -245,14 +245,22 @@ public sealed class MatchOrchestratorTests : IDisposable
         LeaveApartment(player, door);
         WalkToZ(player, -18f);
         Send(player, "elevator.request", new { direction = "down" });
-        Assert.Equal("corridor:4", SectionOf(player));
+        Assert.Equal("Moving", player.Last("elevator.state").GetProperty("state").GetString());
+        Assert.Equal("down", player.Last("elevator.state").GetProperty("direction").GetString());
         Assert.Empty(player.Last("inventory.changed").GetProperty("items").EnumerateArray());
-        Assert.Equal("FuseBurned", player.Last("world.sound").GetProperty("sound").GetString());
+        Send(player, "elevator.request", new { direction = "down" });
+        Assert.Equal("ELEVATOR_BUSY", LastRejection(player));
 
-        for (int tick = 0; tick < 60; tick++)
-        {
-            _match.AdvanceTick();
-        }
+        // The doors are closed: nobody can walk out before the arrival.
+        FaceYaw(player, Math.PI);
+        Walk(player, 20);
+        Assert.Equal("corridor:5", SectionOf(player));
+        Assert.True(PositionOf(player).GetProperty("z").GetDouble() < -17.3);
+
+        AwaitArrival();
+        Assert.Equal("corridor:4", SectionOf(player));
+        Assert.Equal("Idle", player.Last("elevator.state").GetProperty("state").GetString());
+        Assert.Equal("FuseBurned", player.Last("world.sound").GetProperty("sound").GetString());
 
         Send(player, "elevator.request", new { direction = "up" });
         Assert.Equal("FUSE_REQUIRED", player.Last("error.commandRejected").GetProperty("code").GetString());
@@ -355,6 +363,7 @@ public sealed class MatchOrchestratorTests : IDisposable
         LeaveApartment(player, FindFuse(player));
         WalkToZ(player, -18f);
         Send(player, "elevator.request", new { direction = "down" });
+        AwaitArrival();
         Assert.Equal("corridor:1", SectionOf(player));
         WalkToZ(player, 15f);
         Send(player, "exit.use", new { });
@@ -362,6 +371,41 @@ public sealed class MatchOrchestratorTests : IDisposable
         PlayerProfile profile = profiles.Find(profileId)!;
         Assert.Equal((85, 2, 1), (profile.Coins, profile.Stash.Batteries, profile.Escapes));
         Assert.Equal(15, player.Last("reward.granted").GetProperty("coins").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(PlayerRole.Human)]
+    [InlineData(PlayerRole.Monster)]
+    public void LatePlayerJoinsTheRunningMatchOnTheStartFloor(PlayerRole role)
+    {
+        FakeConnection host = StartSolo();
+        Assert.Equal(MatchState.Running, State);
+        RoomJoinResponse join = _lobby.JoinRoom(_owner.RoomCode, new JoinRoomRequest { Role = role });
+        FakeConnection late = Connect(join);
+
+        Assert.Equal("Running", late.Last("session.state").GetProperty("state").GetString());
+        Assert.Equal("corridor:5", SectionOf(late));
+        Assert.Equal(role == PlayerRole.Human ? 2 : 1, late.Last("player.state").GetProperty("humansRemaining").GetInt32());
+        Assert.Contains(host.All("player.roleChanged"), change => change.GetProperty("playerId").GetString() == join.PlayerId);
+
+        double start = PositionOf(late).GetProperty("z").GetDouble();
+        Assert.True(Math.Abs(start - PositionOf(host).GetProperty("z").GetDouble()) >= 1);
+        for (int tick = 0; tick < 20; tick++)
+        {
+            Move(late, forward: 1f);
+            _match.AdvanceTick();
+        }
+
+        Assert.True(PositionOf(late).GetProperty("z").GetDouble() < start - 1);
+        Assert.Contains(host.Last("entity.snapshot").GetProperty("entities").EnumerateArray(),
+            entity => entity.GetProperty("entityId").GetString() == join.PlayerId);
+    }
+
+    [Fact]
+    public void FinishedMatchAcceptsNobody()
+    {
+        _lobby.SetMatchState(_owner.RoomCode, MatchState.Finished);
+        Assert.Throws<InvalidOperationException>(() => _lobby.JoinRoom(_owner.RoomCode));
     }
 
     [Fact]
@@ -408,6 +452,7 @@ public sealed class MatchOrchestratorTests : IDisposable
 
         _match.Detach(human);
         Send(monster, "elevator.request", new { direction = "down" });
+        AwaitArrival();
         Assert.Equal("corridor:4", SectionOf(monster));
     }
 
@@ -571,7 +616,19 @@ public sealed class MatchOrchestratorTests : IDisposable
             }
 
             FaceYaw(player, Math.Atan2(-dx, -dz));
-            Move(player, forward: (float)Math.Min(1, distance / 0.3));
+
+            // Doors close by themselves after 15 seconds, so a long way is walked without stopping to look around.
+            for (int stride = 0; stride < (int)((distance - 0.4) / 0.2); stride++)
+            {
+                Move(player, forward: 1);
+                _match.AdvanceTick();
+            }
+
+            if (distance < 0.8)
+            {
+                Move(player, forward: (float)Math.Min(1, distance / 0.3));
+            }
+
             _match.AdvanceTick();
             _match.AdvanceTick();
         }
@@ -579,17 +636,43 @@ public sealed class MatchOrchestratorTests : IDisposable
         Assert.Fail($"The player is stuck at {PositionOf(player)}.");
     }
 
+    private void AwaitArrival()
+    {
+        for (int tick = 0; tick < 100; tick++)
+        {
+            _match.AdvanceTick();
+        }
+    }
+
+    /// <summary>Takes a fuse from the room behind the first one and comes back to the first one.</summary>
     private string FindFuse(FakeConnection player)
     {
         string door = OpenNearestDoor(player);
         Walk(player, 160);
+        string firstRoom = SectionOf(player);
+        Assert.DoesNotContain(player.All("item.state"), item => item.GetProperty("sectionId").GetString() == firstRoom);
+        WalkTo(player, 0, 0);
+        WalkTo(player, 0, 1.4);
+        FaceYaw(player, Math.PI);
+        Send(player, "door.interact", new { endpointId = $"{firstRoom}:door:1", action = "open" });
+        Walk(player, 160);
+        TakeFuseHere(player);
+        WalkTo(player, 0, 0);
+        WalkTo(player, -1.3, 0);
+        FaceYaw(player, Math.PI / 2);
+        Walk(player, 40);
+        Assert.Equal(firstRoom, SectionOf(player));
+        return door;
+    }
+
+    private void TakeFuseHere(FakeConnection player)
+    {
         JsonElement fuse = player.Last("item.state");
         Assert.Equal(SectionOf(player), fuse.GetProperty("sectionId").GetString());
         JsonElement position = fuse.GetProperty("localPosition");
         WalkTo(player, 0, 0);
         WalkTo(player, position.GetProperty("x").GetDouble() * 0.5, position.GetProperty("z").GetDouble() * 0.5);
         Send(player, "item.pickup", new { itemId = fuse.GetProperty("itemId").GetString() });
-        return door;
     }
 
     private void LeaveApartment(FakeConnection player, string corridorDoor)

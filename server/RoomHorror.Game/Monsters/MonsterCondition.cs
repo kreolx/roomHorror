@@ -1,14 +1,27 @@
 using System.Numerics;
 using RoomHorror.Game.Config;
+using RoomHorror.Game.Core;
 using RoomHorror.Game.Movement;
 
 namespace RoomHorror.Game.Monsters;
 
 /// <summary>What monsters can perceive about an active human.</summary>
-/// <remarks>LightPower is 1 for a well charged flashlight and falls together with its charge.</remarks>
+/// <remarks>
+/// LightPower is 1 for a well charged flashlight and falls together with its charge. IsCabinClosed tells that the
+/// elevator doors in the corridor of the human are closed, whichever side the human is on.
+/// </remarks>
 public readonly record struct HumanPresence(
     string Id, string SectionId, Vector3 Position, float Yaw, float Pitch, bool FlashlightOn, bool IsRunning,
-    float LightPower = 1f);
+    float LightPower = 1f, bool IsCabinClosed = false)
+{
+    /// <summary>Tests whether nothing separates a monster from the human: neither a section nor closed elevator doors.</summary>
+    /// <param name="sectionId">The section of the monster.</param>
+    /// <param name="position">The position of the monster.</param>
+    /// <returns><see langword="true"/> when they are in the same space.</returns>
+    public bool IsInSameSpace(string sectionId, Vector3 position) => SectionId == sectionId && (!IsCabinClosed ||
+        SectionGeometry.IsInsideElevator(SectionType.Corridor, Position) ==
+        SectionGeometry.IsInsideElevator(SectionType.Corridor, position));
+}
 
 /// <summary>
 /// Catching rules, identical for AI monsters and players who play as monsters, and the effect of light. An AI monster
@@ -50,12 +63,12 @@ public sealed class MonsterCondition(GameBalanceConfig config, bool freezesInLig
         _cooldown = MathF.Max(0f, _cooldown - deltaSeconds);
         if (freezesInLight)
         {
-            UpdateFreeze(deltaSeconds, humans.Any(human => human.SectionId == sectionId &&
+            UpdateFreeze(deltaSeconds, humans.Any(human => human.IsInSameSpace(sectionId, position) &&
                 IsLit(human, position, config.FreezeRange, config.FreezeHalfAngleDegrees)));
         }
         else
         {
-            UpdateBlindness(deltaSeconds, humans.Any(human => human.SectionId == sectionId &&
+            UpdateBlindness(deltaSeconds, humans.Any(human => human.IsInSameSpace(sectionId, position) &&
                 IsLit(human, position, config.BlindRange, config.BlindHalfAngleDegrees) &&
                 Vector3.Dot(SectionGeometry.Forward(yaw), Vector3.Normalize(human.Position - position)) > 0.3f));
         }
@@ -141,7 +154,7 @@ public sealed class MonsterCondition(GameBalanceConfig config, bool freezesInLig
             Vector3 offset = human.Position - position;
             float distance = offset.Length();
             bool isInFront = distance < 0.3f || Vector3.Dot(offset / distance, SectionGeometry.Forward(yaw)) > 0.3f;
-            if (human.SectionId == sectionId && distance <= nearestDistance && isInFront)
+            if (human.IsInSameSpace(sectionId, position) && distance <= nearestDistance && isInFront)
             {
                 nearestId = human.Id;
                 nearestDistance = distance;

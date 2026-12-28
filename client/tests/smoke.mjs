@@ -73,6 +73,7 @@ for (const floor of [9, 8]) {
   await until(`the elevator arrives at floor ${floor}`, () => a.sectionId === `corridor:${floor}`);
   await until("the fuse has burned out", () => !a.hasFuse && a.sounds.includes("FuseBurned"));
   await until("the elevator is ready again", () => a.elevators.get(`corridor:${floor}:elevator`).state === "Idle");
+  assert.equal(lastCode(), "ELEVATOR_BUSY", "the second press during the ride is ignored");
   a.send("elevator.request", { direction: "down" });
   await until("without a fuse it stays", () => lastCode() === "FUSE_REQUIRED");
   assert.equal(a.sectionId, `corridor:${floor}`);
@@ -86,8 +87,13 @@ await until("reconnect restores the section and closes the old socket",
 
 console.log(`Prediction error, metres: A ${a.maxError.toFixed(4)}, B ${b.maxError.toFixed(4)}`);
 assert.ok(Math.max(a.maxError, b.maxError) < 0.05, "client prediction must match the server");
-const unexpected = [...a.rejections, ...b.rejections].filter((r) => r.code !== "FUSE_REQUIRED");
+const unexpected = [...a.rejections, ...b.rejections].filter((r) => !["FUSE_REQUIRED", "ELEVATOR_BUSY"].includes(r.code));
 assert.deepEqual(unexpected, []);
+// --- a friend joins a match which is already running
+const friend = await new Player().connect((await api(`/api/rooms/${owner.roomCode}/join`, { role: "Human" })).body);
+await until("a late player appears on the start floor", () => friend.sectionId === "corridor:10" && friend.matchState === "Running");
+await friend.walkTo(0, 2);
+
 // --- escape
 const solo = (await api("/api/rooms", { role: "Human", startFloor: 1 })).body;
 const runner = await new Player().connect(solo);

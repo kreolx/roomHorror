@@ -32,6 +32,7 @@ public static class MovementSimulator
     /// <param name="intent">The requested movement.</param>
     /// <param name="config">The balance values.</param>
     /// <param name="crossedDoor">The door whose plane was crossed; the caller performs the transition.</param>
+    /// <param name="isElevatorClosed">Whether the elevator doors of a corridor are closed.</param>
     /// <returns>The state after the step.</returns>
     public static MovementState Step(
         SectionType sectionType,
@@ -40,7 +41,8 @@ public static class MovementSimulator
         float yaw,
         MovementIntent intent,
         GameBalanceConfig config,
-        out DoorEndpoint? crossedDoor)
+        out DoorEndpoint? crossedDoor,
+        bool isElevatorClosed = false)
     {
         crossedDoor = null;
         float magnitude = MathF.Sqrt((intent.Forward * intent.Forward) + (intent.Strafe * intent.Strafe));
@@ -62,7 +64,7 @@ public static class MovementSimulator
                 ((-sinYaw * intent.Forward) + (cosYaw * intent.Strafe)) * scale,
                 0f,
                 ((-cosYaw * intent.Forward) - (sinYaw * intent.Strafe)) * scale);
-            position = Slide(sectionType, doors, position, displacement, out crossedDoor);
+            position = Slide(sectionType, doors, position, displacement, isElevatorClosed, out crossedDoor);
         }
 
         return new MovementState(position, stamina, exhausted || stamina <= 0f);
@@ -73,6 +75,7 @@ public static class MovementSimulator
         IReadOnlyList<DoorEndpoint> doors,
         Vector3 position,
         Vector3 displacement,
+        bool isElevatorClosed,
         out DoorEndpoint? crossedDoor)
     {
         crossedDoor = null;
@@ -95,7 +98,7 @@ public static class MovementSimulator
                     return position;
                 }
 
-                if (SectionGeometry.IsWalkable(sectionType, doors, candidate))
+                if (SectionGeometry.IsWalkable(sectionType, doors, candidate, isElevatorClosed))
                 {
                     position = candidate;
                     break;

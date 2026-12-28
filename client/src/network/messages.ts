@@ -218,7 +218,10 @@ export interface DoorStatePayload {
 export interface ElevatorStatePayload {
   elevatorId: string;
   floor: number;
+  /** Moving means closed doors at this stop, Idle means open ones. */
   state: ElevatorState;
+  /** Where the current ride goes. */
+  direction: ElevatorDirection | null;
 }
 
 export interface InventoryItem {

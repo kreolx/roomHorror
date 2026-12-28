@@ -11,8 +11,9 @@ namespace RoomHorror.Game.Items;
 public sealed record FuseItem(string Id, string SectionId, Vector3 Position);
 
 /// <summary>
-/// Places fuses in apartments when a human enters them for the first time. Every empty apartment raises the chance
-/// of the next one on the same floor, so a fuse is always found after a bounded search.
+/// Places fuses in apartments when a human sees them for the first time. The rooms right behind the corridor never
+/// have one: otherwise a player could leave the door open, grab the fuse and be in the elevator at once. Every empty
+/// room behind them raises the chance of the next one on the same floor, so the search is bounded.
 /// </summary>
 public sealed class FuseService(WorldGraph world, GameBalanceConfig config)
 {
@@ -35,7 +36,7 @@ public sealed class FuseService(WorldGraph world, GameBalanceConfig config)
     /// <param name="section">The section a human has just entered.</param>
     public void Reveal(SectionNode section)
     {
-        if (section is not ApartmentNode || !_searchedApartmentIds.Add(section.Id))
+        if (section is not ApartmentNode apartment || IsNextToCorridor(apartment) || !_searchedApartmentIds.Add(section.Id))
         {
             return;
         }
@@ -51,6 +52,12 @@ public sealed class FuseService(WorldGraph world, GameBalanceConfig config)
             _emptyInARowByFloor[section.FloorNumber] = emptyInARow + 1;
         }
     }
+
+    private bool IsNextToCorridor(ApartmentNode apartment) =>
+        apartment.ParentApartmentId is null || apartment.DoorEndpointIds
+            .Select(id => world.Endpoints[id])
+            .Any(door => door.LinkId is not null &&
+                world.Sections[world.GetOtherEndpoint(world.Links[door.LinkId], door.Id).SectionId] is CorridorNode);
 
     /// <summary>Puts a fuse into the world, for example when its carrier is caught.</summary>
     /// <param name="sectionId">The section.</param>

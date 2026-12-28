@@ -34,6 +34,10 @@ import { SectionManager } from "./world/SectionManager";
 import type { DoorEndpointView, MatchState, PlayerRole, PlayerStatus } from "./world/types";
 
 const ROSTER_POLL_MILLISECONDS = 2000;
+const ELEVATOR_DOORS = { x: 0, z: -17 };
+/** The doors need this long to close, and only then does the cabin start. */
+const RIDE_START_SECONDS = 1;
+const RIDE_SHAKE = 0.007;
 const FLASHLIGHT_INTENSITY = 16;
 /** Matches FlashlightDimCharge on the server: below it the light gets weaker. */
 const FLASHLIGHT_DIM_CHARGE = 30;
@@ -77,6 +81,13 @@ function createFlashlight(camera: PerspectiveCamera): SpotLight {
 
 function isOpenOrOpening(door: DoorEndpointView): boolean {
   return door.state === "Open" || door.state === "Opening";
+}
+
+/** The cabin starts with a jerk and then trembles on its rails. */
+function rideShake(rideSeconds: number): number {
+  const time = rideSeconds - RIDE_START_SECONDS;
+  return time < 0 ? 0 : -0.035 * Math.exp(-time * 5) * Math.sin(time * 16)
+    + RIDE_SHAKE * Math.min(1, time) * (Math.sin(time * 31) + 0.6 * Math.sin(time * 47)) / 1.6;
 }
 
 function bootstrap(): void {
@@ -130,6 +141,7 @@ function bootstrap(): void {
   let notice = "";
   let noticeSecondsRemaining = 0;
   let heldDoorId: string | null = null;
+  let rideSeconds = 0;
 
   const showNotice = (text: string, seconds = 2.5): void => {
     notice = text;
@@ -164,6 +176,7 @@ function bootstrap(): void {
   const resetMatch = (): void => {
     joinedRoom = null;
     heldDoorId = null;
+    rideSeconds = 0;
     playerStatus = "Active";
     flashlightOn = false;
     overlay.hide();
@@ -391,6 +404,9 @@ function bootstrap(): void {
   });
   network.on(ServerEvent.ElevatorState, (message) => {
     floorByElevator.set(message.payload.elevatorId, message.payload.floor);
+    if (sections.applyElevatorState(message.payload)) {
+      audio.elevatorDoorsMove(ELEVATOR_DOORS, message.payload.state === "Moving");
+    }
   });
   network.on(ServerEvent.EntitySnapshot, (message) => characters.applySnapshot(message.payload.entities));
   network.on(ServerEvent.CommandRejected, (message) => {
@@ -445,6 +461,7 @@ function bootstrap(): void {
       && controller.sectionId !== "" && network.isConnected;
     let targetDoor: DoorEndpointView | null = null;
     let insideElevator = false;
+    let isRiding = false;
     let atStreetExit = false;
     let targetItemId: string | null = null;
     let targetCrateId: string | null = null;
@@ -461,6 +478,7 @@ function bootstrap(): void {
         INTERACTION_DISTANCE,
       );
       insideElevator = isInsideElevator(world.sectionType, controller.position.z);
+      isRiding = insideElevator && world.isElevatorClosed;
       atStreetExit = role === "Human" && sections.hasStreetExit
         && isAtStreetExit(controller.position.z) && viewDirection.z > 0.6;
       if (atStreetExit) {
@@ -508,7 +526,7 @@ function bootstrap(): void {
         flashlightOn = !flashlightOn;
         network.sendCommand(ClientCommand.FlashlightSetEnabled, { enabled: flashlightOn });
       }
-      if (insideElevator && (snapshot.elevatorUpPressed || snapshot.elevatorDownPressed)) {
+      if (insideElevator && !isRiding && (snapshot.elevatorUpPressed || snapshot.elevatorDownPressed)) {
         network.sendCommand(ClientCommand.ElevatorRequest, {
           direction: snapshot.elevatorUpPressed ? "up" : "down",
         });
@@ -517,7 +535,11 @@ function bootstrap(): void {
     // The lamp is only dimmed to zero: hiding a light would rebuild every shader.
     flashlight.intensity = !flashlightOn ? 0 : FLASHLIGHT_INTENSITY * Math.max(0.15, Math.min(1, flashlightCharge / FLASHLIGHT_DIM_CHARGE));
     touchControls.setSupplies(batteries, water);
-    touchControls.setElevatorVisible(insideElevator);
+    touchControls.setElevatorVisible(insideElevator && !isRiding);
+    rideSeconds = isRiding ? rideSeconds + deltaSeconds : 0;
+    if (isRiding) {
+      camera.position.y += rideShake(rideSeconds);
+    }
     sections.update(deltaSeconds);
     characters.update(deltaSeconds);
     items.update(deltaSeconds);
@@ -527,7 +549,16 @@ function bootstrap(): void {
     showSection(controller.sectionId);
     portals.render(renderer, scene, camera, sections, showSection);
 
-    audio.update(camera.position, viewDirection, characters.monstersIn(controller.sectionId), isPlaying && role === "Human");
+    audio.update({
+      listener: camera.position,
+      forward: viewDirection,
+      monsters: characters.monstersIn(controller.sectionId),
+      humans: characters.humansIn(controller.sectionId),
+      sectionType: sections.activeType,
+      isPlaying,
+      role,
+      isRiding: rideSeconds > RIDE_START_SECONDS,
+    }, deltaSeconds);
 
     noticeSecondsRemaining = Math.max(0, noticeSecondsRemaining - deltaSeconds);
     if (noticeSecondsRemaining === 0) {
@@ -540,12 +571,12 @@ function bootstrap(): void {
       interactionPrompt = `${snapshot.touchActive ? "INTERACT" : "E"} · Take the fuse`;
     } else if (interactionPrompt === "" && targetCrateId !== null) {
       interactionPrompt = `${snapshot.touchActive ? "INTERACT" : "E"} · Search the box`;
-    } else if (interactionPrompt === "" && insideElevator) {
+    } else if (interactionPrompt === "" && insideElevator && !isRiding) {
       interactionPrompt = role === "Monster" || hasFuse
         ? "↑ / ↓ · Ride one floor"
         : humansRemaining > 1
           ? "↑ / ↓ · Works only if someone inside has a fuse"
-          : "The elevator is dead. Find a fuse in the apartments";
+          : "The elevator is dead. Find a fuse in the far rooms";
     } else if (interactionPrompt === "" && heldDoorId !== null) {
       interactionPrompt = "Holding the door · release to let go";
     } else if (interactionPrompt === "" && targetDoor !== null && (snapshot.pointerLocked || snapshot.touchActive)) {
@@ -566,11 +597,12 @@ function bootstrap(): void {
         ? `Catch the humans. Left: ${humansRemaining}`
         : currentFloor === 1
           ? `Find the green exit sign. Humans left: ${humansRemaining}`
-          : `${hasFuse ? "Bring the fuse to the elevator" : "Find a fuse in the apartments"}. Exit: floor 1. Humans left: ${humansRemaining}`,
+          : `${hasFuse ? "Bring the fuse to the elevator" : "Find a fuse in the far rooms"}. Exit: floor 1. Humans left: ${humansRemaining}`,
       hasFlashlight: role === "Human",
       hasFuse,
       batteries,
       water,
+      roomCode: joinedRoom?.roomCode ?? "",
     });
   });
 

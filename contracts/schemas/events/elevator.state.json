@@ -10,13 +10,17 @@
     "payload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["elevatorId", "floor", "state"],
+      "required": ["elevatorId", "floor", "state", "direction"],
       "properties": {
         "elevatorId": { "type": "string" },
         "floor": { "type": "integer" },
         "state": {
           "type": "string",
           "enum": ["Idle", "Moving"]
+        },
+        "direction": {
+          "type": ["string", "null"],
+          "enum": ["up", "down", null]
         }
       }
     }

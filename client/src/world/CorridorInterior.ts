@@ -1,5 +1,7 @@
 import { Group, MeshBasicMaterial, MeshStandardMaterial, PointLight, TorusGeometry } from "three";
 import type { BufferGeometry, Material } from "three";
+import { ElevatorDoorSkins } from "./ElevatorDoors";
+import type { ElevatorDoors } from "./ElevatorDoors";
 import { InteriorKit, age, hash, mergeStaticMeshes, pick } from "./InteriorKit";
 import type { Painter } from "./InteriorKit";
 
@@ -21,6 +23,7 @@ const SCRIBBLES = ["Витя + Оля", "Здесь был Коля", "Спар�
 export interface CorridorParts {
   readonly lamps: PointLight[];
   readonly geometries: BufferGeometry[];
+  readonly elevatorDoors: ElevatorDoors;
 }
 
 /**
@@ -52,6 +55,7 @@ export class CorridorInterior {
   private readonly bulb = this.kit.own(new MeshBasicMaterial({ color: 0xffe9b5 }));
   private readonly deadBulb = this.kit.matte(0x4b4a42, 0.3);
   private readonly exitSign = this.kit.own(new MeshBasicMaterial({ map: this.kit.texture(paintExitSign, 256, 80) }));
+  private readonly elevatorDoors = new ElevatorDoorSkins(this.kit, this.laminate, this.steel, this.rubber);
   private readonly scribbles = SCRIBBLES.map((text) => this.kit.decal(paintScribble(text), 512, 96));
   /** Scratched through the dark laminate down to the pale board. */
   private readonly cabinScratch = this.kit.decal(paintScribble(SCRIBBLES[5]!, "rgba(214, 186, 142, 0.9)"), 512, 96);
@@ -84,11 +88,13 @@ export class CorridorInterior {
       signLight.position.set(0, 2.3, LENGTH / 2 - 0.9);
       lamps.push(signLight);
     }
-    group.add(...lamps);
-    return { lamps, geometries };
+    const elevatorDoors = this.elevatorDoors.create(-LENGTH / 2);
+    group.add(...lamps, elevatorDoors.root);
+    return { lamps, geometries, elevatorDoors };
   }
 
   public dispose(): void {
+    this.elevatorDoors.dispose();
     this.kit.dispose();
   }
 

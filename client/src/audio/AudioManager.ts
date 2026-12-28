@@ -1,11 +1,28 @@
 import type { Vector3 } from "three";
-import type { EntityState } from "../world/types";
+import type { EntityState, PlayerRole, SectionType } from "../world/types";
 
-export interface AudibleMonster {
+export interface AudibleCharacter {
   readonly id: string;
   readonly position: Vector3;
   readonly speed: number;
+}
+
+export interface AudibleMonster extends AudibleCharacter {
   readonly state: EntityState;
+}
+
+/** What can be heard in the current section. */
+export interface AudioScene {
+  readonly listener: Vector3;
+  readonly forward: Vector3;
+  readonly monsters: readonly AudibleMonster[];
+  /** Without the player. */
+  readonly humans: readonly AudibleCharacter[];
+  readonly sectionType: SectionType;
+  readonly isPlaying: boolean;
+  readonly role: PlayerRole;
+  /** The player is in a moving elevator. */
+  readonly isRiding: boolean;
 }
 
 interface MonsterVoice {
@@ -17,6 +34,14 @@ interface MonsterVoice {
 type Point = Readonly<{ x: number; z: number }>;
 
 const HEARTBEAT_DISTANCE = 11;
+/** Between walking (3 m/s) and running (5 m/s). */
+const RUN_SPEED_THRESHOLD = 4;
+const WALK_STRIDE = 1.35;
+const RUN_STRIDE = 1.65;
+/** A longer move within one frame is a teleport. */
+const MAX_FRAME_MOVE = 0.6;
+/** Seconds between two noises of the building; the first one lets the player settle in. */
+const AMBIENT_PAUSE = { min: 9, max: 27 };
 
 /** Synthesized placeholder sounds: no files to load, positioned in the current section. */
 export class AudioManager {
@@ -26,6 +51,11 @@ export class AudioManager {
   private master: GainNode | null = null;
   private noise: AudioBuffer | null = null;
   private nextHeartbeat = 0;
+  private nextAmbient = 0;
+  private nextHum = 0;
+  private readonly nextHumanStep = new Map<string, number>();
+  /** Own steps are counted by the way walked, so they always fit the picture. */
+  private readonly stride = { x: 0, z: 0, distance: 0, speed: 0 };
 
   public constructor() {
     // Browsers allow sound only after a user gesture.
@@ -34,8 +64,10 @@ export class AudioManager {
     }
   }
 
-  /** Follows the listener and lets the monsters of the current section sound. */
-  public update(listener: Vector3, forward: Vector3, monsters: readonly AudibleMonster[], isPrey: boolean): void {
+  /** Follows the listener and lets everything around it sound. */
+  public update(scene: AudioScene, deltaSeconds: number): void {
+    const { listener, forward, monsters, humans, sectionType, isPlaying } = scene;
+    const isPrey = isPlaying && scene.role === "Human";
     const context = this.context;
     if (context === null || context.state !== "running") {
       return;
@@ -52,6 +84,18 @@ export class AudioManager {
     } else {
       ear.setPosition(listener.x, listener.y, listener.z);
       ear.setOrientation(forward.x, forward.y, forward.z, 0, 1, 0);
+    }
+
+    this.updateOwnSteps(scene, deltaSeconds, now);
+    this.updateHumans(humans, sectionType, now);
+    if (scene.isRiding) {
+      this.updateRide(now);
+    }
+    if (!isPlaying) {
+      this.nextAmbient = now + AMBIENT_PAUSE.min;
+    } else if (now >= this.nextAmbient) {
+      this.playAmbient(listener, now);
+      this.nextAmbient = now + AMBIENT_PAUSE.min + Math.random() * (AMBIENT_PAUSE.max - AMBIENT_PAUSE.min);
     }
 
     let nearest = Number.POSITIVE_INFINITY;
@@ -120,12 +164,24 @@ export class AudioManager {
     }
   }
 
-  /** The ride and the bang of the fuse at the end of it. */
+  /** The panels rumble along the rail and hit the stop. */
+  public elevatorDoorsMove(point: Point, isClosing: boolean): void {
+    const now = this.context?.currentTime ?? 0;
+    if (!isClosing) {
+      this.burst(now, { frequency: 1600, duration: 0.07, volume: 0.9, point });
+    }
+    for (let roll = 0; roll < 6; roll += 1) {
+      this.burst(now + roll * 0.14, { frequency: 420 + Math.random() * 260, duration: 0.2, volume: 0.7, point });
+    }
+    this.tone(now + 0.1, { type: "sawtooth", from: isClosing ? 420 : 340, to: isClosing ? 350 : 460, duration: 0.7, volume: 0.05, point, wobble: 19, resonance: 1500 });
+    this.burst(now + 0.88, { frequency: 260, duration: 0.22, volume: isClosing ? 2.4 : 1.6, point });
+    this.tone(now + 0.88, { type: "triangle", from: 240, to: 190, duration: 0.35, volume: 0.18, point });
+  }
+
   public fuseBurns(): void {
     const now = this.context?.currentTime ?? 0;
-    this.tone(now, { type: "sawtooth", from: 48, to: 62, duration: 1.3, volume: 0.3, wobble: 9 });
-    this.burst(now + 1.2, { frequency: 5200, duration: 0.18, volume: 1.4 });
-    this.tone(now + 1.2, { type: "square", from: 1400, to: 60, duration: 0.45, volume: 0.16, wobble: 53 });
+    this.burst(now, { frequency: 5200, duration: 0.18, volume: 1.4 });
+    this.tone(now, { type: "square", from: 1400, to: 60, duration: 0.45, volume: 0.16, wobble: 53 });
   }
 
   public caught(): void {
@@ -146,6 +202,128 @@ export class AudioManager {
     this.abortController.abort();
     void this.context?.close();
     this.context = null;
+  }
+
+  private updateOwnSteps(scene: AudioScene, deltaSeconds: number, now: number): void {
+    const { stride } = this;
+    const { x, z } = scene.listener;
+    const moved = Math.hypot(x - stride.x, z - stride.z);
+    stride.x = x;
+    stride.z = z;
+    if (!scene.isPlaying || moved > MAX_FRAME_MOVE || deltaSeconds <= 0) {
+      return;
+    }
+    stride.speed += (moved / deltaSeconds - stride.speed) * Math.min(1, deltaSeconds * 10);
+    const isRunning = stride.speed > RUN_SPEED_THRESHOLD;
+    const length = isRunning ? RUN_STRIDE : WALK_STRIDE;
+    if (stride.speed < 0.3) {
+      // The first step after a stop comes soon.
+      stride.distance = length * 0.6;
+      return;
+    }
+    stride.distance += moved;
+    if (stride.distance >= length) {
+      stride.distance = 0;
+      if (scene.role === "Monster") {
+        this.burst(now, { frequency: 95, duration: 0.13, volume: 0.9 });
+      } else {
+        this.footstep(now, scene.sectionType, isRunning, isRunning ? 1.2 : 0.6);
+      }
+    }
+  }
+
+  private updateHumans(humans: readonly AudibleCharacter[], sectionType: SectionType, now: number): void {
+    for (const id of this.nextHumanStep.keys()) {
+      if (!humans.some((human) => human.id === id)) {
+        this.nextHumanStep.delete(id);
+      }
+    }
+    for (const { id, position, speed } of humans) {
+      if (speed > 0.4 && now >= (this.nextHumanStep.get(id) ?? 0)) {
+        const isRunning = speed > RUN_SPEED_THRESHOLD;
+        this.footstep(now, sectionType, isRunning, isRunning ? 3.6 : 1.9, position);
+        this.nextHumanStep.set(id, now + Math.min(0.8, (isRunning ? RUN_STRIDE : WALK_STRIDE) / speed));
+      }
+    }
+  }
+
+  /** A sole on the tiles of the landing or on the old parquet of a room. */
+  private footstep(at: number, sectionType: SectionType, isRunning: boolean, volume: number, point?: Point): void {
+    const isTile = sectionType === "Corridor";
+    const pitch = 0.88 + Math.random() * 0.24;
+    this.burst(at, { frequency: (isTile ? 520 : 260) * pitch, duration: 0.09, volume, point });
+    this.burst(at + (isRunning ? 0.03 : 0.055), {
+      frequency: (isTile ? 1900 : 620) * pitch, duration: 0.05, volume: volume * (isTile ? 0.45 : 0.6), point,
+    });
+    // Now and then a board answers.
+    if (!isTile && Math.random() < 0.14) {
+      this.creak(at + 0.04, volume * 0.35, 0.28, point);
+    }
+  }
+
+  /** The hum of the winch and the joints of the rails; it goes on while the player rides. */
+  private updateRide(now: number): void {
+    if (now < this.nextHum) {
+      return;
+    }
+    this.tone(now, { type: "sawtooth", from: 49, to: 47, duration: 0.7, volume: 0.22, wobble: 9, resonance: 170, attack: 0.2 });
+    this.burst(now, { frequency: 160, duration: 0.7, volume: 0.5, attack: 0.2 });
+    if (Math.random() < 0.4) {
+      this.burst(now + 0.15, { frequency: 700, duration: 0.07, volume: 0.8 });
+    }
+    if (Math.random() < 0.25) {
+      this.creak(now + 0.1, 0.25, 0.5);
+    }
+    this.nextHum = now + 0.3;
+  }
+
+  /**
+   * A rare noise of the old building somewhere around. It means nothing, so none of them may sound like the knock
+   * on a door, a step or a growl.
+   */
+  private playAmbient(listener: Point, now: number): void {
+    const angle = Math.random() * Math.PI * 2;
+    const distance = 3.5 + Math.random() * 5;
+    const point = { x: listener.x + Math.cos(angle) * distance, z: listener.z + Math.sin(angle) * distance };
+    switch (Math.floor(Math.random() * 6)) {
+      case 0:
+      case 1:
+        this.creak(now, 0.5, 0.7 + Math.random() * 0.8, point);
+        if (Math.random() < 0.5) {
+          this.creak(now + 1.4 + Math.random(), 0.35, 0.4, point);
+        }
+        break;
+      case 2:
+        // Water hammer in the pipes.
+        for (const [delay, volume] of [[0, 0.4], [0.21, 0.25], [0.37, 0.14]] as const) {
+          this.tone(now + delay, { type: "triangle", from: 655, to: 610, duration: 0.5, volume, point });
+          this.tone(now + delay, { type: "sine", from: 1730, to: 1690, duration: 0.3, volume: volume * 0.5, point });
+        }
+        break;
+      case 3:
+        // Something heavy is moved on the floor above.
+        this.burst(now, { frequency: 130, duration: 1.3, volume: 1.6, point, attack: 0.35 });
+        this.burst(now + 1.35, { frequency: 80, duration: 0.35, volume: 2.2, point });
+        break;
+      case 4:
+        for (let drop = 0; drop < 3; drop += 1) {
+          this.tone(now + drop * (0.9 + Math.random() * 0.15), { type: "sine", from: 950, to: 1900, duration: 0.07, volume: 0.3, point });
+        }
+        break;
+      default:
+        // A draught in the ventilation shaft.
+        this.burst(now, { frequency: 480, duration: 3.2, volume: 0.35, point, attack: 1.4 });
+        this.tone(now + 0.3, { type: "sine", from: 292, to: 247, duration: 2.8, volume: 0.05, point, attack: 1.2 });
+    }
+  }
+
+  /** Dry wood: slow jerks which ring at the pitch of a board. */
+  private creak(at: number, volume: number, duration: number, point?: Point): void {
+    const from = 26 + Math.random() * 26;
+    this.tone(at, {
+      type: "sawtooth", from, to: from * (1.3 + Math.random() * 0.8), duration, volume: volume * 2.2, point,
+      wobble: 3 + Math.random() * 4, resonance: 650 + Math.random() * 600, attack: duration * 0.35,
+    });
   }
 
   private updateVoice(monster: AudibleMonster, now: number, isPrey: boolean): void {
@@ -197,7 +375,7 @@ export class AudioManager {
     this.tone(at, { type: "sine", from: frequency * 1.6, to: frequency, duration: 0.16, volume });
   }
 
-  private burst(at: number, options: { frequency: number; duration: number; volume: number; point?: Point }): void {
+  private burst(at: number, options: { frequency: number; duration: number; volume: number; point?: Point | undefined; attack?: number }): void {
     if (this.context === null || this.noise === null) {
       return;
     }
@@ -208,12 +386,15 @@ export class AudioManager {
     filter.frequency.value = options.frequency;
     source.connect(filter);
     this.play(filter, at, options);
-    source.start(at, Math.random());
+    source.start(at, Math.random() * 0.5);
     source.stop(at + options.duration);
   }
 
   private tone(at: number, options: {
-    type: OscillatorType; from: number; to: number; duration: number; volume: number; point?: Point; wobble?: number;
+    type: OscillatorType; from: number; to: number; duration: number; volume: number;
+    point?: Point | undefined; wobble?: number; attack?: number;
+    /** Leaves only the sound around this frequency. */
+    resonance?: number;
   }): void {
     if (this.context === null) {
       return;
@@ -231,18 +412,26 @@ export class AudioManager {
       wobble.start(at);
       wobble.stop(at + options.duration);
     }
-    this.play(oscillator, at, options);
+    let output: AudioNode = oscillator;
+    if (options.resonance !== undefined) {
+      const filter = this.context.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.value = options.resonance;
+      filter.Q.value = 5;
+      output = oscillator.connect(filter);
+    }
+    this.play(output, at, options);
     oscillator.start(at);
     oscillator.stop(at + options.duration);
   }
 
-  private play(source: AudioNode, at: number, options: { duration: number; volume: number; point?: Point }): void {
+  private play(source: AudioNode, at: number, options: { duration: number; volume: number; point?: Point | undefined; attack?: number }): void {
     if (this.context === null || this.master === null) {
       return;
     }
     const envelope = this.context.createGain();
     envelope.gain.setValueAtTime(0.0001, at);
-    envelope.gain.exponentialRampToValueAtTime(options.volume, at + 0.012);
+    envelope.gain.exponentialRampToValueAtTime(options.volume, at + (options.attack ?? 0.012));
     envelope.gain.exponentialRampToValueAtTime(0.0001, at + options.duration);
     source.connect(envelope);
     if (options.point === undefined) {

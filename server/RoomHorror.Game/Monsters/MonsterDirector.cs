@@ -125,6 +125,19 @@ public sealed class MonsterDirector
         }
     }
 
+    /// <summary>Moves monsters out of an elevator doorway before its doors close.</summary>
+    /// <param name="corridorId">The corridor.</param>
+    public void ClearElevatorDoorway(string corridorId)
+    {
+        foreach (Monster monster in _monsters.Where(monster => monster.SectionId == corridorId))
+        {
+            monster.Movement = monster.Movement with
+            {
+                Position = SectionGeometry.ClearElevatorDoorway(monster.Movement.Position)
+            };
+        }
+    }
+
     /// <summary>Returns and clears the doors, seen from the humans' side, on which a monster has just knocked.</summary>
     public IReadOnlyList<DoorEndpoint> DrainKnocks()
     {
@@ -303,7 +316,7 @@ public sealed class MonsterDirector
             bool isNoticed = distance < 1.5f || (
                 distance <= (human.FlashlightOn ? _config.LitSightRange : _config.SightRange) &&
                 Vector3.Dot(offset / distance, SectionGeometry.Forward(monster.Yaw)) >= minimumFacing);
-            if (human.SectionId == monster.SectionId && isNoticed && distance < nearestDistance)
+            if (human.IsInSameSpace(monster.SectionId, monster.Movement.Position) && isNoticed && distance < nearestDistance)
             {
                 nearest = human;
                 nearestDistance = distance;
@@ -412,7 +425,8 @@ public sealed class MonsterDirector
             0f,
             monster.IsFleeing || (isChasing && Vector3.Distance(monster.Movement.Position, target) > 0.5f));
         monster.Movement = MovementSimulator.Step(
-            section.SectionType, DoorsOf(section), monster.Movement, monster.Yaw, intent, _config, out DoorEndpoint? crossed);
+            section.SectionType, DoorsOf(section), monster.Movement, monster.Yaw, intent, _config, out DoorEndpoint? crossed,
+            isElevatorClosed: section is CorridorNode { Elevator.State: ElevatorState.Moving });
         if (crossed is not null)
         {
             DoorEndpoint arrival = OtherSide(crossed)!;

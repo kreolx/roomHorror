@@ -92,7 +92,8 @@ internal sealed class MatchEventSender(string matchId, EnvelopeSerializer serial
         {
             ElevatorId = elevator.Id,
             Floor = elevator.Floor,
-            State = elevator.State
+            State = elevator.State,
+            Direction = elevator.IsGoingUp switch { true => "up", false => "down", null => null }
         }, elevator.Revision);
 
     public void Teleport(PlayerSession player) =>

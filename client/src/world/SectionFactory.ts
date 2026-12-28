@@ -5,6 +5,7 @@ import { ApartmentInterior } from "./ApartmentInterior";
 import { CorridorInterior } from "./CorridorInterior";
 import { DoorSkins } from "./DoorSkins";
 import { DoorView } from "./DoorView";
+import type { ElevatorDoors } from "./ElevatorDoors";
 import { hash } from "./InteriorKit";
 import type { SectionView } from "./types";
 
@@ -22,7 +23,7 @@ export class SectionFactory {
     group.name = `section:${sectionId}`;
     const isCorridor = payload.sectionType === "Corridor";
     const floor = parseFloor(sectionId);
-    const parts: { lamps: PointLight[]; geometries: BufferGeometry[] } = isCorridor
+    const parts: { lamps: PointLight[]; geometries: BufferGeometry[]; elevatorDoors?: ElevatorDoors } = isCorridor
       ? this.corridor.build(group, sectionId, floor, templateId === EXIT_CORRIDOR_TEMPLATE)
       : this.apartment.build(group, sectionId);
 
@@ -34,6 +35,7 @@ export class SectionFactory {
       group,
       doorEndpoints: doors,
       lamps: parts.lamps,
+      elevatorDoors: parts.elevatorDoors ?? null,
       dispose: () => {
         for (const resource of [...parts.geometries, ...parts.lamps]) {
           resource.dispose();

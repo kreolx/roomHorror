@@ -30,12 +30,9 @@ public static class SectionGeometry
     /// <summary>Depth of the doorway strip, measured inwards from the door plane.</summary>
     public const float DoorwayDepth = 0.5f;
 
-    private static readonly FloorRect[] CorridorAreas =
-    [
-        new(-1.61f, 1.61f, -16.61f, 16.61f),
-        new(-0.58f, 0.58f, -17.45f, -16.55f), // elevator opening
-        new(-1.13f, 1.13f, -19.13f, -17.39f), // elevator cabin
-    ];
+    private static readonly FloorRect Corridor = new(-1.61f, 1.61f, -16.61f, 16.61f);
+    private static readonly FloorRect ElevatorOpening = new(-0.58f, 0.58f, -17.45f, -16.55f);
+    private static readonly FloorRect ElevatorCabin = new(-1.13f, 1.13f, -19.13f, -17.39f);
 
     private static readonly FloorRect[] ApartmentAreas = [new(-2.11f, 2.11f, -2.11f, 2.11f)];
 
@@ -51,6 +48,18 @@ public static class SectionGeometry
     /// <summary>Tests whether a position is inside the elevator cabin of a corridor.</summary>
     public static bool IsInsideElevator(SectionType sectionType, Vector3 position) =>
         sectionType == SectionType.Corridor && position.Z <= -17.2f;
+
+    /// <summary>Moves someone out of the elevator doorway, to the nearer side, before its doors close.</summary>
+    public static Vector3 ClearElevatorDoorway(Vector3 position)
+    {
+        if (position.Z >= Corridor.MinZ || position.Z <= ElevatorCabin.MaxZ)
+        {
+            return position;
+        }
+
+        bool isInside = position.Z < (Corridor.MinZ + ElevatorCabin.MaxZ) / 2f;
+        return position with { Z = isInside ? ElevatorCabin.MaxZ - 0.05f : Corridor.MinZ + 0.05f };
+    }
 
     /// <summary>Tests whether a position is close enough to use the street exit at the +Z end of the ground floor.</summary>
     public static bool IsAtStreetExit(SectionNode section, Vector3 position) =>
@@ -78,7 +87,8 @@ public static class SectionGeometry
     public static bool IsPassable(DoorState state) => state is DoorState.Open or DoorState.Blocked;
 
     /// <summary>Tests whether a capsule center can stand at a position.</summary>
-    public static bool IsWalkable(SectionType sectionType, IReadOnlyList<DoorEndpoint> doors, Vector3 position)
+    public static bool IsWalkable(
+        SectionType sectionType, IReadOnlyList<DoorEndpoint> doors, Vector3 position, bool isElevatorClosed = false)
     {
         foreach (DoorEndpoint door in doors)
         {
@@ -98,7 +108,8 @@ public static class SectionGeometry
 
         if (sectionType == SectionType.Corridor)
         {
-            return CorridorAreas.Any(area => area.Contains(position));
+            return Corridor.Contains(position) || ElevatorCabin.Contains(position) ||
+                (!isElevatorClosed && ElevatorOpening.Contains(position));
         }
 
         return ApartmentAreas.Any(area => area.Contains(position)) &&

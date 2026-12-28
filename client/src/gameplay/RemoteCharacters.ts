@@ -1,6 +1,6 @@
 import { MathUtils, Vector3 } from "three";
 import type { Group, Scene } from "three";
-import type { AudibleMonster } from "../audio/AudioManager";
+import type { AudibleCharacter, AudibleMonster } from "../audio/AudioManager";
 import type { EntitySnapshot } from "../network/messages";
 import type { EntityState, PlayerRole } from "../world/types";
 import { HumanBody } from "./HumanBody";
@@ -99,6 +99,13 @@ export class RemoteCharacters {
     return [...this.characters]
       .filter(([, character]) => character.role === "Monster" && character.sectionId === sectionId)
       .map(([id, { root, speed, state }]) => ({ id, position: root.position, speed, state }));
+  }
+
+  /** The other humans in a section, for the sound of their steps. */
+  public humansIn(sectionId: string): AudibleCharacter[] {
+    return [...this.characters]
+      .filter(([, character]) => character.role === "Human" && character.sectionId === sectionId)
+      .map(([id, { root, speed }]) => ({ id, position: root.position, speed }));
   }
 
   public clear(): void {

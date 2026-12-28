@@ -286,6 +286,7 @@ public sealed record ElevatorStatePayload
     public required string ElevatorId { get; init; }
     public required int Floor { get; init; }
     public required ElevatorState State { get; init; }
+    public required string? Direction { get; init; }
 }
 
 public sealed record InventoryItemDto

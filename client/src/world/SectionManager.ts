@@ -1,6 +1,6 @@
 import type { Scene, Vector3 } from "three";
 import type { MovementDoor, MovementWorld } from "../gameplay/movement";
-import type { DoorStatePayload, WorldSectionPreparePayload } from "../network/messages";
+import type { DoorStatePayload, ElevatorStatePayload, WorldSectionPreparePayload } from "../network/messages";
 import { EXIT_CORRIDOR_TEMPLATE, SectionFactory } from "./SectionFactory";
 import type { DoorEndpointView, SectionType, SectionView } from "./types";
 
@@ -24,6 +24,8 @@ export class SectionManager {
   private readonly sections = new Map<string, CachedSection>();
   private readonly doors = new Map<string, DoorEndpointView>();
   private readonly doorRevisions = new Map<string, number>();
+  /** The latest known state of every elevator; it arrives right after its section. */
+  private readonly elevators = new Map<string, ElevatorStatePayload>();
   private activeSectionId = "";
   private time = 0;
 
@@ -93,6 +95,10 @@ export class SectionManager {
     return this.activeSectionId;
   }
 
+  public get activeType(): SectionType {
+    return this.sections.get(this.activeSectionId)?.type ?? "Corridor";
+  }
+
   public allDoors(): Iterable<DoorEndpointView> {
     return this.doors.values();
   }
@@ -141,12 +147,30 @@ export class SectionManager {
     return isChange && door.sectionId === this.activeSectionId ? door : null;
   }
 
+  /** Returns true when the doors have started to move in front of the player. */
+  public applyElevatorState(payload: ElevatorStatePayload): boolean {
+    const known = this.elevators.get(payload.elevatorId);
+    this.elevators.set(payload.elevatorId, payload);
+    const isVisible = payload.elevatorId === elevatorOf(this.activeSectionId);
+    for (const [id, section] of this.sections) {
+      if (elevatorOf(id) === payload.elevatorId) {
+        section.view.elevatorDoors?.setRide(payload.direction, payload.state === "Moving", !isVisible || known === undefined);
+      }
+    }
+    return isVisible && known !== undefined && known.state !== payload.state;
+  }
+
+  public get isElevatorClosed(): boolean {
+    return this.elevators.get(elevatorOf(this.activeSectionId))?.state === "Moving";
+  }
+
   /** Collision data of the current section with live door states. */
   public movementWorld(): MovementWorld {
     const section = this.sections.get(this.activeSectionId);
     return {
-      sectionType: section?.type ?? "Corridor",
+      sectionType: this.activeType,
       doors: section?.view.doorEndpoints.map(toMovementDoor) ?? [],
+      isElevatorClosed: this.isElevatorClosed,
     };
   }
 
@@ -185,6 +209,13 @@ export class SectionManager {
     active?.view.lamps.forEach((lamp, index) => {
       lamp.intensity = (active.lampIntensities[index] ?? 0) * flicker(this.time + index * 37);
     });
+    for (const [id, { view }] of this.sections) {
+      if (view.elevatorDoors?.isMoving === true) {
+        this.refreshShadows(id);
+      }
+      view.elevatorDoors?.update(deltaSeconds);
+    }
+    active?.view.elevatorDoors?.runShaft(deltaSeconds);
     // Doors of other sections can be seen through an open door.
     for (const door of this.doors.values()) {
       if (door.isMoving) {
@@ -196,6 +227,7 @@ export class SectionManager {
 
   public clear(): void {
     this.activeSectionId = "";
+    this.elevators.clear();
     for (const id of [...this.sections.keys()]) {
       this.remove(id);
     }
@@ -233,8 +265,13 @@ export class SectionManager {
       this.doorRevisions.delete(door.id);
     }
     section.view.dispose();
+    this.elevators.delete(elevatorOf(id));
     this.sections.delete(id);
   }
+}
+
+function elevatorOf(sectionId: string): string {
+  return `${sectionId}:elevator`;
 }
 
 /** Bad wiring: a steady light which sags for a moment every few seconds. It never strobes. */

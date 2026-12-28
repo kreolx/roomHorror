@@ -1,4 +1,5 @@
 import type { Group, Material, PointLight } from "three";
+import type { ElevatorDoors } from "./ElevatorDoors";
 
 export type DoorState = "Closed" | "Opening" | "Open" | "Closing" | "Blocked";
 export type SectionType = "Apartment" | "Corridor";
@@ -53,6 +54,8 @@ export interface SectionView {
   readonly group: Group;
   readonly doorEndpoints: DoorEndpointView[];
   readonly lamps: readonly PointLight[];
+  /** Only corridors have an elevator. */
+  readonly elevatorDoors: ElevatorDoors | null;
   /** Releases what belongs to this section only; shared materials stay. */
   dispose(): void;
 }

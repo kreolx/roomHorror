@@ -1,4 +1,3 @@
-using System.Numerics;
 using RoomHorror.Game.Core;
 using RoomHorror.Game.Generation;
 
@@ -14,48 +13,50 @@ public enum ElevatorDirection
     Down
 }
 
-/// <summary>Stores the minimal authoritative player location needed for elevator group movement.</summary>
-public sealed class PlayerRef
+/// <summary>The moments of a ride at which something happens to the occupants.</summary>
+public enum ElevatorRideEvent
 {
-    /// <summary>Initializes a new player location reference.</summary>
-    /// <param name="id">The session-unique player identifier.</param>
-    /// <param name="currentSectionId">The player's current section identifier.</param>
-    /// <param name="currentFloor">The player's current one-based floor.</param>
-    /// <param name="localPosition">The player's section-local position.</param>
-    public PlayerRef(string id, string currentSectionId, int currentFloor, Vector3 localPosition)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(id);
-        ArgumentException.ThrowIfNullOrWhiteSpace(currentSectionId);
-        if (currentFloor < 1)
-        {
-            throw new ArgumentOutOfRangeException(nameof(currentFloor));
-        }
+    /// <summary>The cabin is between the floors behind closed doors; occupants belong to the target floor from now on.</summary>
+    FloorChanged,
 
-        Id = id;
-        CurrentSectionId = currentSectionId;
-        CurrentFloor = currentFloor;
-        LocalPosition = localPosition;
-    }
-
-    /// <summary>Gets the session-unique player identifier.</summary>
-    public string Id { get; }
-
-    /// <summary>Gets the player's current section identifier.</summary>
-    public string CurrentSectionId { get; internal set; }
-
-    /// <summary>Gets the player's current one-based floor.</summary>
-    public int CurrentFloor { get; internal set; }
-
-    /// <summary>Gets the player's section-local position.</summary>
-    public Vector3 LocalPosition { get; }
+    /// <summary>The cabin has stopped and its doors open.</summary>
+    Arrived
 }
 
-/// <summary>Performs atomic one-floor elevator group moves against the authoritative world graph.</summary>
+/// <summary>One ride between two neighbouring floors.</summary>
+public sealed class ElevatorRide
+{
+    internal ElevatorRide(CorridorNode source, CorridorNode target, bool usesFuse)
+    {
+        Source = source;
+        Target = target;
+        UsesFuse = usesFuse;
+    }
+
+    /// <summary>Gets the corridor of departure.</summary>
+    public CorridorNode Source { get; }
+
+    /// <summary>Gets the corridor of arrival.</summary>
+    public CorridorNode Target { get; }
+
+    /// <summary>Gets a value indicating whether a fuse powers the ride.</summary>
+    public bool UsesFuse { get; }
+
+    internal TimeSpan Elapsed { get; set; }
+
+    internal bool HasChangedFloor { get; set; }
+}
+
+/// <summary>
+/// Runs one-floor rides. Both stops are busy and their doors are closed for the whole ride, so nobody can get in or
+/// out and simultaneous requests cannot skip a floor. Cabins of all floors are identical, therefore the change of the
+/// floor behind the closed doors cannot be noticed.
+/// </summary>
 public sealed class ElevatorService
 {
     private readonly WorldGraph _world;
     private readonly WorldGenerator _generator;
-    private readonly Dictionary<Core.Elevator, TimeSpan> _rideRemaining = new();
+    private readonly List<ElevatorRide> _rides = [];
 
     /// <summary>Initializes a new elevator service.</summary>
     /// <param name="world">The authoritative session graph.</param>
@@ -68,110 +69,88 @@ public sealed class ElevatorService
         _generator = generator;
     }
 
-    /// <summary>Gets how long both stops reject new requests after a move.</summary>
-    public static TimeSpan RideDuration { get; } = TimeSpan.FromSeconds(1.5d);
+    /// <summary>Gets when the occupants change the floor; the doors have been closed for a while by then.</summary>
+    public static TimeSpan FloorChangeTime { get; } = TimeSpan.FromSeconds(2.6d);
 
-    /// <summary>Moves all occupants up exactly one floor.</summary>
-    /// <param name="elevatorId">The source elevator identifier.</param>
-    /// <param name="playersInside">The authoritative set of players inside the cabin.</param>
-    /// <returns>The destination floor.</returns>
-    public int MoveUp(string elevatorId, IReadOnlyCollection<PlayerRef> playersInside) =>
-        Move(elevatorId, ElevatorDirection.Up, playersInside);
+    /// <summary>Gets the time from the request to the opening of the doors.</summary>
+    public static TimeSpan RideDuration { get; } = TimeSpan.FromSeconds(4.4d);
 
-    /// <summary>Moves all occupants down exactly one floor.</summary>
-    /// <param name="elevatorId">The source elevator identifier.</param>
-    /// <param name="playersInside">The authoritative set of players inside the cabin.</param>
-    /// <returns>The destination floor.</returns>
-    public int MoveDown(string elevatorId, IReadOnlyCollection<PlayerRef> playersInside) =>
-        Move(elevatorId, ElevatorDirection.Down, playersInside);
-
-    /// <summary>Moves all occupants exactly one floor as a group.</summary>
+    /// <summary>Closes the doors and starts a ride.</summary>
     /// <param name="elevatorId">The source elevator identifier.</param>
     /// <param name="direction">The requested direction.</param>
-    /// <param name="playersInside">The authoritative set of players inside the cabin.</param>
-    /// <returns>The server-selected destination floor.</returns>
-    /// <exception cref="InvalidOperationException">The elevator is busy, disabled in that direction, or an occupant is outside it.</exception>
-    public int Move(string elevatorId, ElevatorDirection direction, IReadOnlyCollection<PlayerRef> playersInside)
+    /// <param name="usesFuse">Whether a fuse powers the ride.</param>
+    /// <returns>The started ride.</returns>
+    /// <exception cref="InvalidOperationException">The elevator is busy or cannot go in that direction.</exception>
+    public ElevatorRide Start(string elevatorId, ElevatorDirection direction, bool usesFuse)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(elevatorId);
-        ArgumentNullException.ThrowIfNull(playersInside);
-        if (playersInside.Count == 0)
-        {
-            throw new ArgumentException("An elevator move requires at least one occupant.", nameof(playersInside));
-        }
-
         CorridorNode corridor = _world.Floors.Values.FirstOrDefault(candidate => candidate.ElevatorId == elevatorId)
             ?? throw new KeyNotFoundException($"Elevator '{elevatorId}' does not exist.");
-        Core.Elevator elevator = corridor.Elevator;
-        if (elevator.State != ElevatorState.Idle)
+        if (corridor.Elevator.State != ElevatorState.Idle)
         {
             throw new InvalidOperationException("The elevator is already moving.");
         }
 
         bool allowed = direction switch
         {
-            ElevatorDirection.Up => elevator.CanGoUp,
-            ElevatorDirection.Down => elevator.CanGoDown,
+            ElevatorDirection.Up => corridor.Elevator.CanGoUp,
+            ElevatorDirection.Down => corridor.Elevator.CanGoDown,
             _ => throw new ArgumentOutOfRangeException(nameof(direction)),
         };
         if (!allowed)
         {
-            throw new InvalidOperationException($"Elevator '{elevatorId}' cannot move {direction} from floor {corridor.FloorNumber}.");
+            throw new InvalidOperationException($"The elevator cannot go {(direction == ElevatorDirection.Up ? "up" : "down")} from here.");
         }
 
-        if (playersInside.Any(player => player.CurrentSectionId != corridor.Id || player.CurrentFloor != corridor.FloorNumber))
+        CorridorNode target = _generator.EnsureFloor(_world, corridor.FloorNumber + (direction == ElevatorDirection.Up ? 1 : -1));
+        if (target.Elevator.State != ElevatorState.Idle)
         {
-            throw new InvalidOperationException("Every supplied occupant must be inside the source elevator corridor.");
+            throw new InvalidOperationException("The elevator is busy on the next floor.");
         }
 
-        int targetFloor = corridor.FloorNumber + (direction == ElevatorDirection.Up ? 1 : -1);
-        CorridorNode target = _generator.EnsureFloor(_world, targetFloor);
-        foreach (PlayerRef player in playersInside)
-        {
-            // Cabins are identical, so everyone keeps their place inside.
-            player.CurrentSectionId = target.Id;
-            player.CurrentFloor = targetFloor;
-        }
-
-        // Both stops stay busy for the ride, so simultaneous requests cannot skip a floor.
-        SetState(elevator, ElevatorState.Moving);
-        SetState(target.Elevator, ElevatorState.Moving);
-        _rideRemaining[elevator] = RideDuration;
-        _rideRemaining[target.Elevator] = RideDuration;
-        return targetFloor;
+        var ride = new ElevatorRide(corridor, target, usesFuse);
+        _rides.Add(ride);
+        SetState(corridor.Elevator, ElevatorState.Moving, direction == ElevatorDirection.Up);
+        SetState(target.Elevator, ElevatorState.Moving, direction == ElevatorDirection.Up);
+        return ride;
     }
 
-    /// <summary>Advances ride timers.</summary>
+    /// <summary>Advances all rides.</summary>
     /// <param name="deltaTime">The server tick duration.</param>
-    /// <returns>The elevators which became idle during this update.</returns>
-    public IReadOnlyList<Core.Elevator> Update(TimeSpan deltaTime)
+    /// <returns>What has happened during this update.</returns>
+    public IReadOnlyList<(ElevatorRide Ride, ElevatorRideEvent Event)> Update(TimeSpan deltaTime)
     {
-        if (_rideRemaining.Count == 0)
+        if (_rides.Count == 0)
         {
-            return Array.Empty<Core.Elevator>();
+            return [];
         }
 
-        var arrived = new List<Core.Elevator>();
-        foreach (Core.Elevator elevator in _rideRemaining.Keys.ToArray())
+        var events = new List<(ElevatorRide, ElevatorRideEvent)>();
+        foreach (ElevatorRide ride in _rides.ToArray())
         {
-            TimeSpan remaining = _rideRemaining[elevator] - deltaTime;
-            if (remaining > TimeSpan.Zero)
+            ride.Elapsed += deltaTime;
+            if (!ride.HasChangedFloor && ride.Elapsed >= FloorChangeTime)
             {
-                _rideRemaining[elevator] = remaining;
-                continue;
+                ride.HasChangedFloor = true;
+                events.Add((ride, ElevatorRideEvent.FloorChanged));
             }
 
-            _rideRemaining.Remove(elevator);
-            SetState(elevator, ElevatorState.Idle);
-            arrived.Add(elevator);
+            if (ride.Elapsed >= RideDuration)
+            {
+                _rides.Remove(ride);
+                SetState(ride.Source.Elevator, ElevatorState.Idle, null);
+                SetState(ride.Target.Elevator, ElevatorState.Idle, null);
+                events.Add((ride, ElevatorRideEvent.Arrived));
+            }
         }
 
-        return arrived;
+        return events;
     }
 
-    private static void SetState(Core.Elevator elevator, ElevatorState state)
+    private static void SetState(Core.Elevator elevator, ElevatorState state, bool? isGoingUp)
     {
         elevator.State = state;
+        elevator.IsGoingUp = isGoingUp;
         elevator.Revision++;
     }
 }

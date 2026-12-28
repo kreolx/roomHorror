@@ -1,141 +1,102 @@
+using System.Numerics;
+using RoomHorror.Game.Config;
 using RoomHorror.Game.Core;
 using RoomHorror.Game.Elevator;
 using RoomHorror.Game.Generation;
+using RoomHorror.Game.Monsters;
+using RoomHorror.Game.Movement;
 using Xunit;
 
 namespace RoomHorror.Game.Tests;
 
 public sealed class ElevatorServiceTests
 {
-    [Fact]
-    public void DownMovesExactlyOneFloorAndReturnsServerFloor()
+    private readonly WorldGraph _world = new(42UL, 3);
+    private readonly WorldGenerator _generator = new();
+    private readonly ElevatorService _service;
+
+    public ElevatorServiceTests() => _service = new ElevatorService(_world, _generator);
+
+    [Theory]
+    [InlineData(3, ElevatorDirection.Down, 2)]
+    [InlineData(2, ElevatorDirection.Up, 3)]
+    public void RideGoesExactlyOneFloorBehindClosedDoors(int floor, ElevatorDirection direction, int expected)
     {
-        ElevatorFixture fixture = CreateFixture(startFloor: 3, sourceFloor: 3);
+        CorridorNode source = _generator.EnsureFloor(_world, floor);
+        ElevatorRide ride = _service.Start(source.ElevatorId, direction, usesFuse: true);
 
-        int result = fixture.Service.MoveDown(fixture.Corridor.ElevatorId, new[] { fixture.Player });
+        Assert.Equal(expected, ride.Target.FloorNumber);
+        Assert.True(ride.UsesFuse);
+        Assert.Equal([ElevatorState.Moving, ElevatorState.Moving], [source.Elevator.State, ride.Target.Elevator.State]);
 
-        Assert.Equal(2, result);
-        Assert.Equal(2, fixture.Player.CurrentFloor);
-        Assert.Equal(fixture.World.Floors[2].Id, fixture.Player.CurrentSectionId);
-        Assert.Equal(3, fixture.Corridor.Elevator.Floor);
-        Assert.Equal(2, fixture.World.Floors[2].Elevator.Floor);
-        Assert.True(fixture.World.Floors[2].Elevator.CanGoUp);
-        Assert.True(fixture.World.Floors[2].Elevator.CanGoDown);
+        TimeSpan untilChange = ElevatorService.FloorChangeTime;
+        Assert.Empty(_service.Update(untilChange - TimeSpan.FromMilliseconds(50)));
+        Assert.Equal(ElevatorRideEvent.FloorChanged, Assert.Single(_service.Update(TimeSpan.FromMilliseconds(50))).Event);
+        Assert.Equal(ElevatorState.Moving, ride.Target.Elevator.State);
+        Assert.Equal(
+            ElevatorRideEvent.Arrived, Assert.Single(_service.Update(ElevatorService.RideDuration - untilChange)).Event);
+        Assert.Equal([ElevatorState.Idle, ElevatorState.Idle], [source.Elevator.State, ride.Target.Elevator.State]);
+    }
+
+    [Theory]
+    [InlineData(3, ElevatorDirection.Up)]
+    [InlineData(1, ElevatorDirection.Down)]
+    public void EndsOfTheShaftAreRejected(int floor, ElevatorDirection direction)
+    {
+        CorridorNode source = _generator.EnsureFloor(_world, floor);
+        Assert.Throws<InvalidOperationException>(() => _service.Start(source.ElevatorId, direction, false));
+        Assert.Equal(ElevatorState.Idle, source.Elevator.State);
     }
 
     [Fact]
-    public void UpMovesExactlyOneFloor()
+    public void BothStopsAreBusyDuringARide()
     {
-        ElevatorFixture fixture = CreateFixture(startFloor: 3, sourceFloor: 2);
+        CorridorNode source = _generator.EnsureFloor(_world, 3);
+        ElevatorRide ride = _service.Start(source.ElevatorId, ElevatorDirection.Down, false);
 
-        int result = fixture.Service.MoveUp(fixture.Corridor.ElevatorId, new[] { fixture.Player });
+        Assert.Throws<InvalidOperationException>(() => _service.Start(source.ElevatorId, ElevatorDirection.Down, false));
+        Assert.Throws<InvalidOperationException>(() => _service.Start(ride.Target.ElevatorId, ElevatorDirection.Down, false));
+        CorridorNode ground = _generator.EnsureFloor(_world, 1);
+        Assert.Throws<InvalidOperationException>(() => _service.Start(ground.ElevatorId, ElevatorDirection.Up, false));
 
-        Assert.Equal(3, result);
-        Assert.Equal(3, fixture.Player.CurrentFloor);
-        Assert.True(fixture.World.Floors[3].Elevator.CanGoDown);
-        Assert.False(fixture.World.Floors[3].Elevator.CanGoUp);
-        Assert.False(fixture.World.Floors[3].HasStreetExit);
+        _service.Update(ElevatorService.RideDuration);
+        Assert.Equal(1, _service.Start(ride.Target.ElevatorId, ElevatorDirection.Down, false).Target.FloorNumber);
     }
 
     [Fact]
-    public void UpIsBlockedAtStartFloor()
+    public void ClosedDoorsStopEveryone()
     {
-        ElevatorFixture fixture = CreateFixture(startFloor: 3, sourceFloor: 3);
-
-        Assert.False(fixture.Corridor.Elevator.CanGoUp);
-        Assert.Throws<InvalidOperationException>(() =>
-            fixture.Service.MoveUp(fixture.Corridor.ElevatorId, new[] { fixture.Player }));
-        Assert.Equal(3, fixture.Player.CurrentFloor);
-    }
-
-    [Fact]
-    public void DownIsBlockedAtFloorOne()
-    {
-        ElevatorFixture fixture = CreateFixture(startFloor: 3, sourceFloor: 1);
-
-        Assert.False(fixture.Corridor.Elevator.CanGoDown);
-        Assert.Throws<InvalidOperationException>(() =>
-            fixture.Service.MoveDown(fixture.Corridor.ElevatorId, new[] { fixture.Player }));
-        Assert.Equal(1, fixture.Player.CurrentFloor);
-    }
-
-    [Fact]
-    public void AllOccupantsMoveAsOneGroup()
-    {
-        var world = new WorldGraph(9UL, 4);
-        var generator = new WorldGenerator();
-        CorridorNode corridor = generator.EnsureFloor(world, 4);
-        var first = new PlayerRef("first", corridor.Id, 4, new System.Numerics.Vector3(1f, 0f, 2f));
-        var second = new PlayerRef("second", corridor.Id, 4, new System.Numerics.Vector3(-1f, 0f, 2f));
-        var service = new ElevatorService(world, generator);
-
-        int result = service.MoveDown(corridor.ElevatorId, new[] { first, second });
-
-        Assert.Equal(3, result);
-        Assert.All(new[] { first, second }, player =>
+        var balance = new GameBalanceConfig();
+        foreach ((float from, float yaw) in new[] { (-16f, 0f), (-18f, MathF.PI) })
         {
-            Assert.Equal(3, player.CurrentFloor);
-            Assert.Equal(world.Floors[3].Id, player.CurrentSectionId);
-        });
-        Assert.Equal(new System.Numerics.Vector3(1f, 0f, 2f), first.LocalPosition);
-        Assert.Equal(new System.Numerics.Vector3(-1f, 0f, 2f), second.LocalPosition);
+            Assert.True(Walk(isClosed: false) is < -17.5f or > -16.5f);
+            float stopped = Walk(isClosed: true);
+            Assert.True(from > -17f ? stopped >= -16.61f : stopped <= -17.39f, $"{from} -> {stopped}");
+
+            float Walk(bool isClosed)
+            {
+                var state = new MovementState(new Vector3(0f, 0f, from), 100f, false);
+                for (int step = 0; step < 14; step++)
+                {
+                    state = MovementSimulator.Step(
+                        SectionType.Corridor, [], state, yaw, new MovementIntent(1f, 0f, false), balance, out _, isClosed);
+                }
+
+                return state.Position.Z;
+            }
+        }
     }
 
     [Fact]
-    public void MixedSourceGroupIsRejectedWithoutPartialMove()
+    public void NobodyIsCaughtThroughClosedDoors()
     {
-        var world = new WorldGraph(9UL, 4);
-        var generator = new WorldGenerator();
-        CorridorNode corridor = generator.EnsureFloor(world, 4);
-        CorridorNode other = generator.EnsureFloor(world, 3);
-        var inside = new PlayerRef("inside", corridor.Id, 4, System.Numerics.Vector3.Zero);
-        var outside = new PlayerRef("outside", other.Id, 3, System.Numerics.Vector3.Zero);
-        var service = new ElevatorService(world, generator);
+        var condition = new MonsterCondition(new GameBalanceConfig());
+        var human = new HumanPresence("h", "corridor:3", new Vector3(0f, 0f, -17.45f), 0f, 0f, false, false);
+        Assert.False(IsCaught(human with { IsCabinClosed = true }, monsterZ: -16.6f));
+        Assert.True(IsCaught(human with { IsCabinClosed = true }, monsterZ: -18.2f));
+        Assert.True(IsCaught(human, monsterZ: -16.6f));
 
-        Assert.Throws<InvalidOperationException>(() => service.MoveDown(corridor.ElevatorId, new[] { inside, outside }));
-        Assert.Equal(4, inside.CurrentFloor);
-        Assert.Equal(corridor.Id, inside.CurrentSectionId);
-        Assert.Equal(ElevatorState.Idle, corridor.Elevator.State);
+        bool IsCaught(HumanPresence target, float monsterZ) => Enumerable.Range(0, 200).Any(_ => condition.Update(
+            0.05f, "corridor:3", new Vector3(0f, 0f, monsterZ), monsterZ > target.Position.Z ? 0f : MathF.PI, [target]) == "h");
     }
-
-    [Fact]
-    public void PlayerLeftBehindStillMovesOnlyOneFloor()
-    {
-        ElevatorFixture fixture = CreateFixture(startFloor: 10, sourceFloor: 10);
-        var leftBehind = new PlayerRef("late", fixture.Corridor.Id, 10, System.Numerics.Vector3.Zero);
-
-        fixture.Service.MoveDown(fixture.Corridor.ElevatorId, new[] { fixture.Player });
-        fixture.Service.Update(ElevatorService.RideDuration);
-
-        Assert.Equal(9, fixture.Service.MoveDown(fixture.Corridor.ElevatorId, new[] { leftBehind }));
-    }
-
-    [Fact]
-    public void SimultaneousRequestsDoNotSkipAFloor()
-    {
-        ElevatorFixture fixture = CreateFixture(startFloor: 10, sourceFloor: 10);
-        fixture.Service.MoveDown(fixture.Corridor.ElevatorId, new[] { fixture.Player });
-        string arrivalElevatorId = fixture.World.Floors[9].ElevatorId;
-
-        Assert.Throws<InvalidOperationException>(() =>
-            fixture.Service.MoveDown(arrivalElevatorId, new[] { fixture.Player }));
-        Assert.Equal(2, fixture.Service.Update(ElevatorService.RideDuration).Count);
-        Assert.Equal(8, fixture.Service.MoveDown(arrivalElevatorId, new[] { fixture.Player }));
-    }
-
-    private static ElevatorFixture CreateFixture(int startFloor, int sourceFloor)
-    {
-        var world = new WorldGraph(42UL, startFloor);
-        var generator = new WorldGenerator();
-        CorridorNode corridor = generator.EnsureFloor(world, sourceFloor);
-        var player = new PlayerRef("player", corridor.Id, sourceFloor, new System.Numerics.Vector3(1f, 0f, 0f));
-        var service = new ElevatorService(world, generator);
-        return new ElevatorFixture(world, corridor, player, service);
-    }
-
-    private sealed record ElevatorFixture(
-        WorldGraph World,
-        CorridorNode Corridor,
-        PlayerRef Player,
-        ElevatorService Service);
 }

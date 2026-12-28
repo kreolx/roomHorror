@@ -17,6 +17,8 @@ export interface MovementDoor {
 export interface MovementWorld {
   readonly sectionType: MovementSectionType;
   readonly doors: readonly MovementDoor[];
+  /** The elevator doors of a corridor are closed during a ride. */
+  readonly isElevatorClosed: boolean;
 }
 
 export interface MovementIntent {
@@ -52,11 +54,9 @@ const DOORWAY_DEPTH = 0.5;
 
 type FloorRect = readonly [minX: number, maxX: number, minZ: number, maxZ: number];
 
-const CORRIDOR_AREAS: readonly FloorRect[] = [
-  [-1.61, 1.61, -16.61, 16.61],
-  [-0.58, 0.58, -17.45, -16.55], // elevator opening
-  [-1.13, 1.13, -19.13, -17.39], // elevator cabin
-];
+const CORRIDOR_AREA: FloorRect = [-1.61, 1.61, -16.61, 16.61];
+const ELEVATOR_OPENING: FloorRect = [-0.58, 0.58, -17.45, -16.55];
+const ELEVATOR_CABIN: FloorRect = [-1.13, 1.13, -19.13, -17.39];
 const APARTMENT_AREA: FloorRect = [-2.11, 2.11, -2.11, 2.11];
 const APARTMENT_OBSTACLES: readonly FloorRect[] = [
   [-1.32, 1.32, -2.6, -1.35], // kitchen table with two chairs under the window
@@ -95,7 +95,8 @@ function isWalkable(world: MovementWorld, x: number, z: number): boolean {
     }
   }
   return world.sectionType === "Corridor"
-    ? CORRIDOR_AREAS.some((area) => contains(area, x, z))
+    ? contains(CORRIDOR_AREA, x, z) || contains(ELEVATOR_CABIN, x, z)
+      || (!world.isElevatorClosed && contains(ELEVATOR_OPENING, x, z))
     : contains(APARTMENT_AREA, x, z) && !APARTMENT_OBSTACLES.some((obstacle) => contains(obstacle, x, z));
 }
 

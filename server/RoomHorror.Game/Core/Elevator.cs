@@ -52,6 +52,9 @@ public sealed class Elevator
     /// <summary>Gets the current interaction state.</summary>
     public ElevatorState State { get; internal set; } = ElevatorState.Idle;
 
+    /// <summary>Gets whether the current ride goes up, or <see langword="null"/> while the elevator stands.</summary>
+    public bool? IsGoingUp { get; internal set; }
+
     /// <summary>Gets the monotonically increasing state revision.</summary>
     public long Revision { get; internal set; } = 1;
 }

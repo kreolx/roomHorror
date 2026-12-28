@@ -30,6 +30,7 @@ public sealed class MatchOrchestrator : IDisposable
     private const int MaxPendingInputs = 20;
     private const int MaxStepBudget = 5;
     private const int MaxCatchUpTicks = 5;
+    private const float MonsterStartZ = 16f;
     private static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(MovementSimulator.StepSeconds);
 
     private readonly Room _room;
@@ -85,7 +86,14 @@ public sealed class MatchOrchestrator : IDisposable
                 return;
             }
 
-            if (!_players.TryGetValue(connection.PlayerId, out PlayerSession? player))
+            bool isNew = !_players.TryGetValue(connection.PlayerId, out PlayerSession? player);
+            if (isNew && _isFinished)
+            {
+                connection.RequestClose(WebSocketCloseStatus.PolicyViolation, "The match is over.");
+                return;
+            }
+
+            if (player is null)
             {
                 player = new PlayerSession(
                     roomPlayer.PlayerId, roomPlayer.Role, _balance, _profiles is null ? null : roomPlayer.Identity?.ProfileId);
@@ -108,6 +116,11 @@ public sealed class MatchOrchestrator : IDisposable
                 foreach (PlayerSession other in _players.Values)
                 {
                     _events.RoleChanged(player, other);
+                }
+
+                if (isNew)
+                {
+                    PlaceLatePlayer(player);
                 }
 
                 Teleport(player, player.CurrentSectionId, player.CurrentFloor, player.LocalPosition);
@@ -251,9 +264,9 @@ public sealed class MatchOrchestrator : IDisposable
             UpdateMonsters(_simulation!);
             _simulation!.Doors.Update(TickInterval);
             PublishDoorChanges();
-            foreach (Game.Core.Elevator elevator in _simulation.Elevators.Update(TickInterval))
+            foreach ((ElevatorRide ride, ElevatorRideEvent rideEvent) in _simulation.Elevators.Update(TickInterval))
             {
-                PublishElevator(elevator);
+                AdvanceRide(ride, rideEvent);
             }
 
             if (_events.ServerTick % 2 == 0)
@@ -457,6 +470,11 @@ public sealed class MatchOrchestrator : IDisposable
             return CommandOutcome.Rejected("NOT_IN_ELEVATOR", "The player must stand inside the elevator cabin.");
         }
 
+        if (corridor.Elevator.State == ElevatorState.Moving)
+        {
+            return CommandOutcome.Rejected("ELEVATOR_BUSY", "The elevator is already moving.");
+        }
+
         PlayerSession[] occupants = _players.Values
             .Where(candidate => candidate.IsPresent &&
                 candidate.CurrentSectionId == corridor.Id && IsInsideElevator(candidate))
@@ -465,54 +483,73 @@ public sealed class MatchOrchestrator : IDisposable
         bool needsFuse = occupants.Any(occupant => occupant.Role == PlayerRole.Human);
         if (needsFuse && occupants.All(occupant => occupant.CarriedFuseId is null))
         {
-            return CommandOutcome.Rejected("FUSE_REQUIRED", "The elevator is dead. Find a fuse in the apartments.");
+            return CommandOutcome.Rejected("FUSE_REQUIRED", "The elevator is dead. Find a fuse in the far rooms.");
         }
 
-        PlayerRef[] references = occupants
-            .Select(occupant => new PlayerRef(
-                occupant.PlayerId, occupant.CurrentSectionId, occupant.CurrentFloor, occupant.LocalPosition))
-            .ToArray();
-        int targetFloor;
+        ElevatorRide ride;
         try
         {
-            targetFloor = _simulation.Elevators.Move(
+            ride = _simulation.Elevators.Start(
                 corridor.ElevatorId,
                 payload.Direction == "up" ? ElevatorDirection.Up : ElevatorDirection.Down,
-                references);
+                usesFuse: occupants.Any(occupant => occupant.CarriedFuseId is not null));
         }
         catch (InvalidOperationException exception)
         {
             return CommandOutcome.Rejected("ELEVATOR_REQUEST_REJECTED", exception.Message);
         }
 
-        for (int index = 0; index < occupants.Length; index++)
-        {
-            PlayerRef reference = references[index];
-            Teleport(occupants[index], reference.CurrentSectionId, reference.CurrentFloor, reference.LocalPosition);
-        }
-
         // One ride burns every fuse in the cabin, so a group cannot save them up for the next floors.
-        bool isFuseBurned = false;
         foreach (PlayerSession occupant in occupants.Where(occupant => occupant.CarriedFuseId is not null))
         {
             SetCarriedFuse(occupant, null);
-            isFuseBurned = true;
         }
 
-        CorridorNode target = _simulation.World.Floors[targetFloor];
-        if (isFuseBurned)
+        foreach (CorridorNode stop in new[] { ride.Source, ride.Target })
         {
-            foreach (PlayerSession occupant in occupants)
+            foreach (PlayerSession bystander in _players.Values.Where(other => other.CurrentSectionId == stop.Id))
             {
-                _events.Sound(occupant, SoundKind.FuseBurned, target.Id, occupant.LocalPosition);
+                bystander.Movement = bystander.Movement with
+                {
+                    Position = SectionGeometry.ClearElevatorDoorway(bystander.LocalPosition)
+                };
+            }
+
+            _simulation.Monsters.ClearElevatorDoorway(stop.Id);
+            PublishElevator(stop.Elevator);
+        }
+
+        return CommandOutcome.Applied();
+    }
+
+    private void AdvanceRide(ElevatorRide ride, ElevatorRideEvent rideEvent)
+    {
+        if (rideEvent == ElevatorRideEvent.FloorChanged)
+        {
+            // Cabins are identical, so everyone keeps their place inside.
+            foreach (PlayerSession occupant in _players.Values.Where(candidate =>
+                         candidate.Status is PlayerStatus.Active or PlayerStatus.Caught &&
+                         candidate.CurrentSectionId == ride.Source.Id && IsInsideElevator(candidate)).ToArray())
+            {
+                Teleport(occupant, ride.Target.Id, ride.Target.FloorNumber, occupant.LocalPosition);
+            }
+
+            _simulation!.Monsters.Ride(ride.Source.Id, ride.Target.Id);
+            return;
+        }
+
+        PublishElevator(ride.Source.Elevator);
+        PublishElevator(ride.Target.Elevator);
+        var cabin = new Vector3(0f, 0f, -18f);
+        _simulation!.Monsters.Hear(ride.Target.Id, cabin);
+        if (ride.UsesFuse)
+        {
+            foreach (PlayerSession occupant in _players.Values.Where(candidate =>
+                         candidate.CurrentSectionId == ride.Target.Id && IsInsideElevator(candidate)))
+            {
+                _events.Sound(occupant, SoundKind.FuseBurned, ride.Target.Id, cabin);
             }
         }
-
-        _simulation.Monsters.Ride(corridor.Id, target.Id);
-        _simulation.Monsters.Hear(target.Id, player.LocalPosition);
-        PublishElevator(corridor.Elevator);
-        PublishElevator(target.Elevator);
-        return CommandOutcome.Applied();
     }
 
     private CommandOutcome HandleItemPickup(PlayerSession player, MessageEnvelope envelope)
@@ -806,7 +843,8 @@ public sealed class MatchOrchestrator : IDisposable
             .Where(player => player.IsPresent && player.Role == PlayerRole.Human)
             .Select(player => new HumanPresence(
                 player.PlayerId, player.CurrentSectionId, player.LocalPosition, player.Yaw, player.Pitch,
-                player.FlashlightOn, player.IsRunning, player.LightPower))
+                player.FlashlightOn, player.IsRunning, player.LightPower,
+                IsElevatorClosed(player.CurrentSectionId)))
             .ToList();
         foreach (PlayerSession monster in _players.Values)
         {
@@ -1045,7 +1083,7 @@ public sealed class MatchOrchestrator : IDisposable
             if (player.Role == PlayerRole.Monster)
             {
                 // Monsters start far from the elevator and cannot catch at once, so humans get a head start.
-                z = 16f - (index * 0.7f);
+                z = MonsterStartZ - (index * 0.7f);
                 player.MonsterCondition.StartCooldown();
             }
 
@@ -1065,6 +1103,49 @@ public sealed class MatchOrchestrator : IDisposable
 
         _logger.LogInformation(
             "Started match {MatchId} with {PlayerCount} players on floor {Floor}.", MatchId, players.Length, _room.StartFloor);
+    }
+
+    /// <summary>
+    /// Puts a player who joined a running match where the others have started. Appearing next to them could be many
+    /// floors closer to the street.
+    /// </summary>
+    private void PlaceLatePlayer(PlayerSession player)
+    {
+        CorridorNode corridor = _simulation!.World.Floors[_room.StartFloor];
+        player.CurrentSectionId = corridor.Id;
+        player.CurrentFloor = corridor.FloorNumber;
+        player.Movement = player.Movement with
+        {
+            Position = FindFreePlace(corridor.Id, player.Role == PlayerRole.Monster ? MonsterStartZ : 0f)
+        };
+        if (player.Role == PlayerRole.Monster)
+        {
+            player.MonsterCondition.StartCooldown();
+        }
+
+        foreach (PlayerSession other in _players.Values.Where(other => other != player))
+        {
+            _events.RoleChanged(other, player);
+        }
+
+        TakeSupplies(player);
+        _logger.LogInformation("A player joined the running match {MatchId}.", MatchId);
+    }
+
+    /// <summary>Finds a place on the axis of a corridor which is not inside somebody else.</summary>
+    private Vector3 FindFreePlace(string corridorId, float preferredZ)
+    {
+        const float Spacing = 1.25f;
+        Vector3[] occupied = _players.Values
+            .Where(player => player.IsPresent && player.CurrentSectionId == corridorId)
+            .Select(player => player.LocalPosition)
+            .ToArray();
+        return Enumerable.Range(0, 2 * Room.MaxPlayers)
+            .Select(index => preferredZ + (Spacing * (index % 2 == 0 ? -(index / 2) : (index + 1) / 2)))
+            .Where(z => MathF.Abs(z) <= MonsterStartZ)
+            .Select(z => new Vector3(0f, 0f, z))
+            .FirstOrDefault(
+                place => occupied.All(other => Vector3.Distance(other, place) >= 1f), new Vector3(0f, 0f, preferredZ));
     }
 
     private async Task RunTickLoopAsync()
@@ -1113,7 +1194,8 @@ public sealed class MatchOrchestrator : IDisposable
             SectionNode section = _simulation!.World.Sections[player.CurrentSectionId];
             MovementState before = player.Movement;
             player.Movement = MovementSimulator.Step(
-                section.SectionType, DoorsOf(section), before, player.Yaw, input.Intent, _balance, out DoorEndpoint? crossedDoor);
+                section.SectionType, DoorsOf(section), before, player.Yaw, input.Intent, _balance, out DoorEndpoint? crossedDoor,
+                IsElevatorClosed(section.Id));
             player.IsRunning = player.Movement.Stamina < before.Stamina;
             if (player.Movement.Position != before.Position)
             {
@@ -1370,6 +1452,9 @@ public sealed class MatchOrchestrator : IDisposable
 
     private bool TryGetPlayer(IPlayerConnection connection, [NotNullWhen(true)] out PlayerSession? player) =>
         _players.TryGetValue(connection.PlayerId, out player) && ReferenceEquals(player.Connection, connection);
+
+    private bool IsElevatorClosed(string sectionId) =>
+        _simulation!.World.Sections[sectionId] is CorridorNode { Elevator.State: ElevatorState.Moving };
 
     private bool IsInsideElevator(PlayerSession player) => SectionGeometry.IsInsideElevator(
         _simulation!.World.Sections[player.CurrentSectionId].SectionType, player.LocalPosition);

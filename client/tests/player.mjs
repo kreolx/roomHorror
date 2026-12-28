@@ -96,6 +96,7 @@ export class Player {
     const section = this.sections.get(this.sectionId);
     return {
       sectionType: section.sectionType,
+      isElevatorClosed: this.elevators.get(`${this.sectionId}:elevator`)?.state === "Moving",
       doors: section.doorEndpoints.map(({ endpointId, localPosition, localRotation: { y, w } }) => ({
         id: endpointId,
         x: localPosition.x,
@@ -137,7 +138,19 @@ export class Player {
   }
 }
 
-/** Opens the nearest unexplored corridor door, takes a fuse from the apartment and comes back. */
+/** Walks through an open or closed door of the current room and returns false when it leads back to a corridor. */
+async function goThrough(player, door, inside) {
+  const from = player.sectionId;
+  await player.walkTo(...inside);
+  if (player.doors.get(door.id).state === "Closed") {
+    player.send("door.interact", { endpointId: door.id, action: "open" });
+    await until("a door to search opens", () => player.doors.get(door.id).state === "Open");
+  }
+  for (let i = 0; i < 80 && player.sectionId === from; i += 1) await player.step(1, { yaw: Math.atan2(door.normalX, door.normalZ) });
+  await sleep(200);
+}
+
+/** Opens the nearest unexplored corridor door, takes a fuse from a room behind the first one and comes back. */
 export async function fetchFuse(player) {
   for (let attempt = 0; attempt < 6; attempt += 1) {
     const door = player.world().doors
@@ -151,7 +164,14 @@ export async function fetchFuse(player) {
     for (let i = 0; i < 60 && player.sectionId === corridorId; i += 1) await player.step(1, { yaw: door.x < 0 ? Math.PI / 2 : -Math.PI / 2 });
     await sleep(200);
     await player.walkTo(0, 0);
-    const fuse = [...player.items.values()].find((item) => item.sectionId === player.sectionId);
+    const firstRoom = player.sectionId;
+    const fuseHere = () => [...player.items.values()].find((item) => item.sectionId === player.sectionId);
+    if (fuseHere() !== undefined) throw new Error("The first room must not have a fuse.");
+    const [, side] = player.world().doors;
+    await goThrough(player, side, [0, 1.4]);
+    const fuse = fuseHere();
+    const back = player.world().doors.find((candidate) => player.doors.get(candidate.id).linkId === player.doors.get(side.id).linkId);
+    await player.walkTo(0, 0);
     if (fuse !== undefined) {
       await player.walkTo(fuse.localPosition.x * 0.5, fuse.localPosition.z * 0.5);
       await sleep(200);
@@ -159,6 +179,9 @@ export async function fetchFuse(player) {
       await until("the fuse is picked up", () => player.hasFuse);
       await player.walkTo(0, 0);
     }
+    await goThrough(player, back, [back.x * 0.5, back.z * 0.5]);
+    if (player.sectionId !== firstRoom) throw new Error("The way back is lost.");
+    await player.walkTo(0, 0);
     await player.walkTo(-1.2, 0);
     for (let i = 0; i < 60 && player.sectionId !== corridorId; i += 1) await player.step(1, { yaw: Math.PI / 2 });
     await sleep(200);
