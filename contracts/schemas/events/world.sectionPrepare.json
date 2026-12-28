@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "events/world.sectionPrepare.json",
+  "title": "world.sectionPrepare event",
+  "allOf": [
+    { "$ref": "../envelope.json" }
+  ],
+  "properties": {
+    "type": { "const": "world.sectionPrepare" },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sectionId", "sectionType", "templateId", "doorEndpoints"],
+      "properties": {
+        "sectionId": { "type": "string" },
+        "sectionType": { "$ref": "../common.json#/$defs/SectionType" },
+        "templateId": { "type": "string" },
+        "doorEndpoints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["endpointId", "localPosition", "localRotation"],
+            "properties": {
+              "endpointId": { "type": "string" },
+              "localPosition": { "$ref": "../common.json#/$defs/Vector3" },
+              "localRotation": { "$ref": "../common.json#/$defs/Quaternion" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "required": ["matchId", "serverTick", "sequence"]
+}

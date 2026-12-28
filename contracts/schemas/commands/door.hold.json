@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "commands/door.hold.json",
+  "title": "door.hold command",
+  "allOf": [
+    { "$ref": "../envelope.json" }
+  ],
+  "properties": {
+    "type": { "const": "door.hold" },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["endpointId", "hold"],
+      "properties": {
+        "endpointId": { "type": "string" },
+        "hold": { "type": "boolean" }
+      }
+    }
+  },
+  "required": ["commandId"]
+}

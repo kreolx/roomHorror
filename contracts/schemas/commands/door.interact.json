@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "commands/door.interact.json",
+  "title": "door.interact command",
+  "allOf": [
+    { "$ref": "../envelope.json" }
+  ],
+  "properties": {
+    "type": { "const": "door.interact" },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["endpointId", "action"],
+      "properties": {
+        "endpointId": { "type": "string" },
+        "action": {
+          "type": "string",
+          "enum": ["open", "close"]
+        }
+      }
+    }
+  },
+  "required": ["commandId"]
+}

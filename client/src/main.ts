@@ -1,0 +1,500 @@
+import {
+  AmbientLight,
+  Color,
+  Fog,
+  HemisphereLight,
+  MathUtils,
+  PerspectiveCamera,
+  Scene,
+  SpotLight,
+  Vector3,
+} from "three";
+import { AudioManager } from "./audio/AudioManager";
+import { selectDefaultQuality } from "./engine/QualityProfiles";
+import { Renderer } from "./engine/Renderer";
+import { CharacterController } from "./gameplay/CharacterController";
+import { INTERACTION_DISTANCE, MAX_STAMINA, isAtStreetExit, isInsideElevator } from "./gameplay/movement";
+import { RemoteCharacters } from "./gameplay/RemoteCharacters";
+import { InputManager } from "./input/InputManager";
+import type { InputSnapshot } from "./input/InputManager";
+import { TouchControls } from "./input/TouchControls";
+import { createRoom, getRoomSummary, joinRoom, realtimeUrl } from "./network/lobbyApi";
+import type { RoomJoinResponse } from "./network/lobbyApi";
+import { ClientCommand, ServerEvent } from "./network/messages";
+import { NetworkSession } from "./network/NetworkSession";
+import { HUD } from "./ui/HUD";
+import { Lobby } from "./ui/Lobby";
+import { MatchOverlay } from "./ui/MatchOverlay";
+import { ItemViews } from "./world/ItemViews";
+import { SectionManager } from "./world/SectionManager";
+import type { DoorEndpointView, MatchState, PlayerRole, PlayerStatus } from "./world/types";
+
+const ROSTER_POLL_MILLISECONDS = 2000;
+
+function requiredElement<TElement extends HTMLElement>(id: string): TElement {
+  const element = document.getElementById(id);
+  if (element === null) {
+    throw new Error(`Required DOM element #${id} was not found.`);
+  }
+  return element as TElement;
+}
+
+function setRecoveryOverlay(visible: boolean, title?: string, message?: string): void {
+  const overlay = requiredElement<HTMLDivElement>("recovery-overlay");
+  overlay.hidden = !visible;
+  if (title !== undefined) {
+    requiredElement<HTMLHeadingElement>("recovery-title").textContent = title;
+  }
+  if (message !== undefined) {
+    requiredElement<HTMLParagraphElement>("recovery-message").textContent = message;
+  }
+}
+
+function createScene(): Scene {
+  const scene = new Scene();
+  scene.background = new Color(0x050606);
+  scene.fog = new Fog(0x050606, 7, 34);
+  scene.add(new HemisphereLight(0x9aa09c, 0x2a2824, 0.5));
+  scene.add(new AmbientLight(0x858883, 0.24));
+  return scene;
+}
+
+function createFlashlight(camera: PerspectiveCamera): SpotLight {
+  const flashlight = new SpotLight(0xffedc2, 16, 20, MathUtils.degToRad(27), 0.48, 1.4);
+  flashlight.position.set(0.14, -0.12, 0);
+  flashlight.target.position.set(0, -0.05, -1);
+  flashlight.visible = false;
+  camera.add(flashlight, flashlight.target);
+  return flashlight;
+}
+
+function isOpenOrOpening(door: DoorEndpointView): boolean {
+  return door.state === "Open" || door.state === "Opening";
+}
+
+function bootstrap(): void {
+  const canvas = requiredElement<HTMLCanvasElement>("game-canvas");
+  const renderer = new Renderer(canvas, {
+    onContextLost: () => {
+      setRecoveryOverlay(
+        true,
+        "Restoring graphics",
+        "The graphics context was interrupted. You have not been removed from the match; rendering will resume after browser recovery.",
+      );
+    },
+    onContextRestored: () => setRecoveryOverlay(false),
+  });
+  renderer.setQuality(selectDefaultQuality());
+
+  const scene = createScene();
+  const camera = new PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.05, 70);
+  scene.add(camera);
+  const flashlight = createFlashlight(camera);
+
+  const controller = new CharacterController(camera);
+  const touchControls = new TouchControls(requiredElement<HTMLDivElement>("touch-controls"));
+  const input = new InputManager(canvas, touchControls);
+  const hud = new HUD(requiredElement<HTMLDivElement>("hud"));
+  const network = new NetworkSession();
+  const sections = new SectionManager(scene);
+  const characters = new RemoteCharacters(scene);
+  const items = new ItemViews(scene);
+  const audio = new AudioManager();
+  const floorByElevator = new Map<string, number>();
+  const viewDirection = new Vector3();
+
+  let joinedRoom: RoomJoinResponse | null = null;
+  let matchState: MatchState | null = null;
+  let currentFloor = 10;
+  let role: PlayerRole = "Human";
+  let playerStatus: PlayerStatus = "Active";
+  let humansRemaining = 0;
+  let hasFuse = false;
+  let notice = "";
+  let noticeSecondsRemaining = 0;
+  let heldDoorId: string | null = null;
+
+  const showNotice = (text: string, seconds = 2.5): void => {
+    notice = text;
+    noticeSecondsRemaining = seconds;
+  };
+
+  const lobby = new Lobby(requiredElement<HTMLDivElement>("lobby"), {
+    onCreate: async (role, startFloor) => connectToRoom(await createRoom(role, startFloor)),
+    onJoin: async (code, role) => connectToRoom(await joinRoom(code, role)),
+    onReadyChange: (ready) => {
+      network.sendCommand(ClientCommand.PlayerReady, { ready });
+    },
+  });
+
+  const setMatchState = (state: MatchState | null): void => {
+    matchState = state;
+    touchControls.setActive(state === "Running" && playerStatus === "Active" && TouchControls.isTouchDevice());
+    lobby.setMatchState(state);
+  };
+
+  /** Drops everything that belongs to the previous match: section and revision numbers repeat between matches. */
+  const resetMatch = (): void => {
+    joinedRoom = null;
+    heldDoorId = null;
+    playerStatus = "Active";
+    flashlight.visible = false;
+    overlay.hide();
+    overlay.setGlare(0);
+    setMatchState(null);
+    controller.reset();
+    sections.clear();
+    items.clear();
+    hasFuse = false;
+    characters.clear();
+    floorByElevator.clear();
+  };
+
+  const releasePointer = (): void => {
+    if (document.pointerLockElement !== null) {
+      document.exitPointerLock();
+    }
+  };
+
+  const leaveMatch = (status: string): void => {
+    resetMatch();
+    network.disconnect();
+    lobby.setStatus(status);
+  };
+
+  const overlay = new MatchOverlay(requiredElement<HTMLDivElement>("app"), {
+    onBecomeMonster: () => {
+      network.sendCommand(ClientCommand.CatchChoice, { choice: "BecomeMonster" });
+    },
+    onLeave: () => {
+      if (playerStatus === "Caught" && matchState === "Running" && network.isConnected) {
+        // The server confirms with the status "Left".
+        network.sendCommand(ClientCommand.CatchChoice, { choice: "ReturnToLobby" });
+      } else {
+        leaveMatch("Create or join another room.");
+      }
+    },
+  });
+
+  const setPlayerStatus = (status: PlayerStatus): void => {
+    if (status === playerStatus) {
+      return;
+    }
+    playerStatus = status;
+    controller.clearPrediction();
+    touchControls.setActive(status === "Active" && matchState === "Running" && TouchControls.isTouchDevice());
+    if (status === "Active") {
+      overlay.hide();
+      return;
+    }
+    heldDoorId = null;
+    flashlight.visible = false;
+    releasePointer();
+    if (status === "Caught") {
+      audio.caught();
+      overlay.showCaught();
+    } else if (status === "Escaped") {
+      audio.escaped();
+      overlay.showResult("You escaped", "The others are still inside. You can stay to learn how it ends.");
+    } else if (matchState !== "Finished") {
+      leaveMatch("You left the match.");
+    }
+  };
+
+  async function connectToRoom(join: RoomJoinResponse): Promise<RoomJoinResponse> {
+    resetMatch();
+    network.disconnect();
+    joinedRoom = join;
+    currentFloor = join.startFloor;
+    role = join.role;
+    await network.connect(realtimeUrl(join.webSocketPath));
+    return join;
+  }
+
+  const releaseDoorHold = (): void => {
+    if (heldDoorId !== null && network.isConnected) {
+      network.sendCommand(ClientCommand.DoorHold, { endpointId: heldDoorId, hold: false }, { queue: false });
+    }
+    heldDoorId = null;
+  };
+
+  network.onConnectionStateChange((state) => {
+    if (joinedRoom === null) {
+      return;
+    }
+    if (state === "connected") {
+      controller.clearPrediction();
+      heldDoorId = null;
+    } else if (state === "reconnecting") {
+      lobby.setStatus("Realtime connection interrupted. Reconnecting…");
+      showNotice("Connection interrupted. Reconnecting…", 5);
+    } else if (state === "disconnected") {
+      resetMatch();
+      releasePointer();
+      lobby.setStatus("The connection to the room was closed. Create or join another room.");
+    }
+  });
+  network.on(ServerEvent.SessionState, (message) => {
+    if (message.payload.playerId === joinedRoom?.playerId) {
+      setMatchState(message.payload.state);
+    }
+  });
+  network.on(ServerEvent.WorldSectionPrepare, (message) => {
+    if (sections.prepare(message.payload)) {
+      network.sendCommand(ClientCommand.SectionReady, { sectionId: message.payload.sectionId });
+    }
+  });
+  network.on(ServerEvent.DoorState, (message) => {
+    const door = sections.applyDoorState(message.payload);
+    if (door?.state === "Opening") {
+      audio.doorOpens(door.localPosition);
+    } else if (door?.state === "Closed") {
+      audio.doorCloses(door.localPosition);
+    }
+  });
+  network.on(ServerEvent.ItemState, (message) => items.apply(message.payload));
+  network.on(ServerEvent.InventoryChanged, (message) => {
+    if (message.payload.playerId !== joinedRoom?.playerId) {
+      return;
+    }
+    const hadFuse = hasFuse;
+    hasFuse = message.payload.items.some((item) => item.itemType === "Fuse");
+    if (hasFuse && !hadFuse) {
+      audio.pickUp();
+      showNotice("A fuse. It will power the elevator for one floor.", 4);
+    }
+  });
+  network.on(ServerEvent.WorldSound, (message) => {
+    if (message.payload.sound === "FuseBurned") {
+      audio.fuseBurns();
+      showNotice("The fuse has burned out. Find another one on this floor.", 5);
+    } else if (message.payload.sectionId === controller.sectionId) {
+      audio.knock(message.payload.localPosition);
+    }
+  });
+  network.on(ServerEvent.PlayerRoleChanged, (message) => {
+    if (message.payload.playerId === joinedRoom?.playerId) {
+      if (role === "Human" && message.payload.role === "Monster") {
+        showNotice("You are one of them now. Catch the others.", 6);
+      }
+      role = message.payload.role;
+    }
+  });
+  network.on(ServerEvent.PlayerCaught, (message) => {
+    if (message.payload.playerId !== joinedRoom?.playerId) {
+      showNotice("Someone has been caught.", 4);
+    }
+  });
+  network.on(ServerEvent.PlayerEscaped, (message) => {
+    if (message.payload.playerId !== joinedRoom?.playerId) {
+      showNotice("Someone has escaped.", 4);
+    }
+  });
+  network.on(ServerEvent.MatchFinished, (message) => {
+    const escaped = message.payload.escapedPlayerIds;
+    releasePointer();
+    if (escaped.includes(joinedRoom?.playerId ?? "")) {
+      overlay.showResult("You escaped", `Humans who got out: ${escaped.length}.`);
+    } else if (escaped.length === 0) {
+      overlay.showResult(role === "Monster" ? "The monsters win" : "Nobody got out", "The building keeps everyone.");
+    } else {
+      overlay.showResult("The hunt is over", `Humans who got out: ${escaped.length}. You are not one of them.`);
+    }
+  });
+  network.on(ServerEvent.WorldTeleport, (message) => {
+    const { playerId, position, teleportRevision } = message.payload;
+    if (playerId === joinedRoom?.playerId && controller.teleport(position, teleportRevision)) {
+      sections.activate(position.sectionId);
+      currentFloor = floorByElevator.get(`${position.sectionId}:elevator`) ?? currentFloor;
+    }
+  });
+  network.on(ServerEvent.PlayerState, (message) => {
+    if (message.payload.playerId === joinedRoom?.playerId) {
+      humansRemaining = message.payload.humansRemaining;
+      overlay.setGlare(message.payload.blindedSeconds);
+      controller.reconcile(message.payload, sections.movementWorld());
+      setPlayerStatus(message.payload.status);
+    }
+  });
+  network.on(ServerEvent.ElevatorState, (message) => {
+    floorByElevator.set(message.payload.elevatorId, message.payload.floor);
+  });
+  network.on(ServerEvent.EntitySnapshot, (message) => characters.applySnapshot(message.payload.entities));
+  network.on(ServerEvent.CommandRejected, (message) => {
+    const { code, message: reason, commandId } = message.payload;
+    console.warn(`Command ${commandId} rejected (${code}): ${reason}`);
+    if (matchState === "Waiting") {
+      lobby.rejectReady(reason);
+    } else {
+      showNotice(reason, 3.5);
+    }
+  });
+  network.onError((error) => {
+    console.warn("Realtime:", error.message);
+  });
+
+  const rosterTimer = window.setInterval(() => {
+    const room = joinedRoom;
+    if (room === null || matchState !== "Waiting") {
+      return;
+    }
+    void getRoomSummary(room.roomCode).then((summary) => {
+      if (joinedRoom === room) {
+        lobby.showPlayers(summary.players, room.playerId, summary.ownerId);
+      }
+    }).catch(() => {
+      // The realtime connection reports real problems; the roster just stays stale.
+    });
+  }, ROSTER_POLL_MILLISECONDS);
+
+  const handleDoorInput = (snapshot: InputSnapshot, door: DoorEndpointView | null): void => {
+    if (door !== null && snapshot.interactPressed) {
+      network.sendCommand(ClientCommand.DoorInteract, {
+        endpointId: door.id,
+        action: isOpenOrOpening(door) ? "close" : "open",
+      });
+    }
+    if (!snapshot.interactHeld) {
+      releaseDoorHold();
+    } else if (heldDoorId === null && door !== null) {
+      // The hold lasts while the key is down, wherever the player looks; the server ends it out of reach.
+      heldDoorId = door.id;
+      network.sendCommand(ClientCommand.DoorHold, { endpointId: door.id, hold: true }, { queue: false });
+    }
+  };
+
+  renderer.start(scene, camera, ({ deltaSeconds }) => {
+    const snapshot = input.consumeSnapshot();
+    const isPlaying = matchState === "Running" && playerStatus === "Active"
+      && controller.sectionId !== "" && network.isConnected;
+    let targetDoor: DoorEndpointView | null = null;
+    let insideElevator = false;
+    let atStreetExit = false;
+    let targetItemId: string | null = null;
+    camera.getWorldDirection(viewDirection);
+
+    if (isPlaying) {
+      const world = sections.movementWorld();
+      for (const command of controller.update(deltaSeconds, snapshot, world)) {
+        network.sendCommand(ClientCommand.Move, command, { clientTick: command.tick, queue: false });
+      }
+      targetDoor = sections.findDoorInView(
+        controller.position,
+        viewDirection,
+        INTERACTION_DISTANCE,
+      );
+      insideElevator = isInsideElevator(world.sectionType, controller.position.z);
+      atStreetExit = role === "Human" && sections.hasStreetExit
+        && isAtStreetExit(controller.position.z) && viewDirection.z > 0.6;
+      if (atStreetExit) {
+        targetDoor = null;
+        if (snapshot.interactPressed) {
+          network.sendCommand(ClientCommand.ExitUse, {});
+        }
+      }
+      targetItemId = role === "Human" && !hasFuse
+        ? items.findInView(controller.sectionId, controller.position, viewDirection)
+        : null;
+      if (targetItemId !== null) {
+        targetDoor = null;
+        if (snapshot.interactPressed) {
+          network.sendCommand(ClientCommand.ItemPickup, { itemId: targetItemId });
+        }
+      }
+      handleDoorInput(snapshot, targetDoor);
+      if (snapshot.flashlightPressed && role === "Human") {
+        flashlight.visible = !flashlight.visible;
+        network.sendCommand(ClientCommand.FlashlightSetEnabled, { enabled: flashlight.visible });
+      }
+      if (insideElevator && (snapshot.elevatorUpPressed || snapshot.elevatorDownPressed)) {
+        network.sendCommand(ClientCommand.ElevatorRequest, {
+          direction: snapshot.elevatorUpPressed ? "up" : "down",
+        });
+      }
+    }
+    touchControls.setElevatorVisible(insideElevator);
+    sections.update(deltaSeconds);
+    characters.update(deltaSeconds, controller.sectionId);
+    items.update(deltaSeconds, controller.sectionId);
+
+    audio.update(camera.position, viewDirection, characters.monstersIn(controller.sectionId), isPlaying && role === "Human");
+
+    noticeSecondsRemaining = Math.max(0, noticeSecondsRemaining - deltaSeconds);
+    if (noticeSecondsRemaining === 0) {
+      notice = "";
+    }
+    let interactionPrompt = notice;
+    if (interactionPrompt === "" && atStreetExit) {
+      interactionPrompt = `${snapshot.touchActive ? "INTERACT" : "E"} · Run outside`;
+    } else if (interactionPrompt === "" && targetItemId !== null) {
+      interactionPrompt = `${snapshot.touchActive ? "INTERACT" : "E"} · Take the fuse`;
+    } else if (interactionPrompt === "" && insideElevator) {
+      interactionPrompt = role === "Monster" || hasFuse
+        ? "↑ / ↓ · Ride one floor"
+        : humansRemaining > 1
+          ? "↑ / ↓ · Works only if someone inside has a fuse"
+          : "The elevator is dead. Find a fuse in the apartments";
+    } else if (interactionPrompt === "" && heldDoorId !== null) {
+      interactionPrompt = "Holding the door · release to let go";
+    } else if (interactionPrompt === "" && targetDoor !== null && (snapshot.pointerLocked || snapshot.touchActive)) {
+      interactionPrompt = `${snapshot.touchActive ? "INTERACT" : "E"} · ${isOpenOrOpening(targetDoor) ? "Close door · hold to keep it open" : "Open door"}`;
+    }
+
+    hud.update({
+      floor: currentFloor,
+      stamina: controller.staminaValue,
+      maxStamina: MAX_STAMINA,
+      interactionPrompt,
+      flashlightCharge: 100,
+      flashlightEnabled: flashlight.visible,
+      pointerLocked: snapshot.pointerLocked,
+      touchActive: snapshot.touchActive,
+      connectionState: network.connectionState,
+      objective: matchState !== "Running" ? "" : role === "Monster"
+        ? `Catch the humans. Left: ${humansRemaining}`
+        : currentFloor === 1
+          ? `Find the green exit sign. Humans left: ${humansRemaining}`
+          : `${hasFuse ? "Bring the fuse to the elevator" : "Find a fuse in the apartments"}. Exit: floor 1. Humans left: ${humansRemaining}`,
+      hasFlashlight: role === "Human",
+      hasFuse,
+    });
+  });
+
+  // Frames stop in a hidden tab, so a held door has to be released right away.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      input.releaseAll();
+      releaseDoorHold();
+    }
+  });
+  window.addEventListener("pagehide", (event: PageTransitionEvent) => {
+    if (event.persisted) {
+      return;
+    }
+    window.clearInterval(rosterTimer);
+    joinedRoom = null;
+    network.disconnect();
+    renderer.dispose();
+    input.dispose();
+    touchControls.dispose();
+    characters.dispose();
+    items.dispose();
+    sections.dispose();
+    hud.dispose();
+    overlay.dispose();
+    audio.dispose();
+    lobby.dispose();
+  });
+}
+
+try {
+  bootstrap();
+} catch (error) {
+  console.error(error);
+  setRecoveryOverlay(
+    true,
+    "Unable to start Room Horror",
+    error instanceof Error ? error.message : String(error),
+  );
+  requiredElement<HTMLParagraphElement>("recovery-message").classList.add("fatal-error");
+}

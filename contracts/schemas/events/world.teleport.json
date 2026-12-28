@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "events/world.teleport.json",
+  "title": "world.teleport event",
+  "allOf": [
+    { "$ref": "../envelope.json" }
+  ],
+  "properties": {
+    "type": { "const": "world.teleport" },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["playerId", "position", "teleportRevision"],
+      "properties": {
+        "playerId": { "type": "string" },
+        "position": { "$ref": "../common.json#/$defs/WorldPosition" },
+        "teleportRevision": { "type": "integer" }
+      }
+    }
+  },
+  "required": ["matchId", "serverTick", "sequence"]
+}

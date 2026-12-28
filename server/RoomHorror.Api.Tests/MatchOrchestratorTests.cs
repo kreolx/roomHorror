@@ -1,0 +1,518 @@
+using System.Net.WebSockets;
+using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
+using RoomHorror.Api.Lobby;
+using RoomHorror.Api.Match;
+using RoomHorror.Api.Networking;
+using RoomHorror.Api.Protocol;
+using RoomHorror.Game.Config;
+using Xunit;
+
+namespace RoomHorror.Api.Tests;
+
+public sealed class MatchOrchestratorTests : IDisposable
+{
+    /// <summary>Keeps AI monsters away from tests about other rules.</summary>
+    private static readonly GameBalanceConfig QuietBalance = new() { FirstMonsterDelaySeconds = float.MaxValue, FuseBaseChance = 1f };
+
+    private readonly LobbyManager _lobby = new();
+    private readonly EnvelopeSerializer _serializer = new();
+    private readonly RoomJoinResponse _owner;
+    private readonly MatchOrchestrator _match;
+    private readonly Dictionary<FakeConnection, long> _inputTicks = new();
+
+    public MatchOrchestratorTests()
+    {
+        _owner = _lobby.CreateRoom(new CreateRoomRequest { StartFloor = 5 });
+        _match = new MatchOrchestrator(
+            _lobby.GetRequiredRoom(_owner.RoomCode), _lobby, _serializer, NullLogger<MatchOrchestrator>.Instance, QuietBalance, runTickLoop: false);
+    }
+
+    public void Dispose() => _match.Dispose();
+
+    [Fact]
+    public void MatchWaitsUntilEveryJoinedPlayerIsConnectedAndReady()
+    {
+        FakeConnection owner = Connect(_owner);
+        RoomJoinResponse guestJoin = _lobby.JoinRoom(_owner.RoomCode);
+        Ready(owner);
+        Assert.Equal(MatchState.Waiting, State);
+
+        FakeConnection guest = Connect(guestJoin);
+        Assert.Equal(MatchState.Waiting, State);
+        Ready(guest);
+
+        Assert.Equal(MatchState.Running, State);
+    }
+
+    [Fact]
+    public void MatchWithoutHumansDoesNotStart()
+    {
+        RoomJoinResponse room = _lobby.CreateRoom(new CreateRoomRequest { Role = PlayerRole.Monster });
+        using var match = new MatchOrchestrator(
+            _lobby.GetRequiredRoom(room.RoomCode), _lobby, _serializer, NullLogger<MatchOrchestrator>.Instance, QuietBalance, runTickLoop: false);
+        var monster = new FakeConnection(room.PlayerId);
+        match.Attach(monster);
+
+        match.ProcessCommand(monster, Command("player.ready", new { ready = true }));
+
+        Assert.Equal("HUMAN_REQUIRED", monster.Last("error.commandRejected").GetProperty("code").GetString());
+        Assert.Equal(MatchState.Waiting, _lobby.GetSummary(room.RoomCode).State);
+    }
+
+    [Fact]
+    public void LeavingADoorReleasesItsHold()
+    {
+        FakeConnection player = StartSolo();
+        string door = OpenNearestDoor(player);
+        Send(player, "door.hold", new { endpointId = door, hold = true });
+        Walk(player, 160); // through the held door into the apartment
+        Assert.StartsWith("apartment:", SectionOf(player));
+
+        for (int tick = 0; tick < 20 * 20; tick++)
+        {
+            _match.AdvanceTick();
+        }
+
+        // The door has closed although "hold: false" was never sent; a late release is still harmless.
+        Send(player, "door.hold", new { endpointId = door, hold = false });
+        Assert.Empty(player.All("error.commandRejected"));
+        Assert.All(DoorStates(player), state => Assert.Equal("Closed", state));
+    }
+
+    [Fact]
+    public void PlayerSeesOnlyReachableSectionsAndPlayers()
+    {
+        RoomJoinResponse guestJoin = _lobby.JoinRoom(_owner.RoomCode);
+        FakeConnection owner = Connect(_owner);
+        FakeConnection guest = Connect(guestJoin);
+        Ready(owner);
+        Ready(guest);
+        Assert.Single(guest.Last("entity.snapshot").GetProperty("entities").EnumerateArray());
+
+        OpenNearestDoor(owner);
+        Walk(owner, 160);
+        Assert.StartsWith("apartment:", SectionOf(owner));
+        for (int tick = 0; tick < 20 * 20; tick++)
+        {
+            _match.AdvanceTick();
+        }
+
+        Assert.Empty(guest.Last("entity.snapshot").GetProperty("entities").EnumerateArray());
+        Assert.All(guest.All("world.teleport"), payload =>
+            Assert.Equal(guestJoin.PlayerId, payload.GetProperty("playerId").GetString()));
+    }
+
+    [Fact]
+    public void FloodOfInputsDoesNotIncreaseSpeed()
+    {
+        FakeConnection player = StartSolo();
+        double startZ = PositionOf(player).GetProperty("z").GetDouble();
+        for (int tick = 0; tick < 20; tick++)
+        {
+            for (int copy = 0; copy < 10; copy++)
+            {
+                Move(player, forward: 1);
+            }
+
+            _match.AdvanceTick();
+        }
+
+        double distance = startZ - PositionOf(player).GetProperty("z").GetDouble();
+        Assert.InRange(distance, 2.5, 3.8); // one second of walking at 3 m/s plus the allowed burst
+    }
+
+    [Fact]
+    public void PlayerStateAcknowledgesInputsAndKeepsFullPitchRange()
+    {
+        FakeConnection player = StartSolo();
+        Move(player, forward: 0, lookY: -600);
+        _match.AdvanceTick();
+        _match.AdvanceTick();
+
+        JsonElement state = player.Last("player.state");
+        Assert.Equal(1, state.GetProperty("lastInputTick").GetInt64());
+        double pitch = 2 * Math.Asin(state.GetProperty("position").GetProperty("localRotation").GetProperty("x").GetDouble());
+        Assert.Equal(600 * 0.0022, pitch, 3);
+    }
+
+    [Fact]
+    public void ReconnectReplacesTheOldConnectionAndRestoresTheSection()
+    {
+        FakeConnection first = StartSolo();
+        var second = new FakeConnection(first.PlayerId);
+        _match.Attach(second);
+        _match.Detach(first);
+
+        Assert.Equal(RealtimeCloseStatus.Replaced, first.CloseStatus);
+        Assert.Equal("corridor:5", SectionOf(second));
+        Assert.Equal("Running", second.Last("session.state").GetProperty("state").GetString());
+        Send(second, "ping", new { });
+        Assert.NotEmpty(second.All("pong"));
+    }
+
+    [Theory]
+    [InlineData("BecomeMonster", 1)]
+    [InlineData("ReturnToLobby", 0)]
+    public void PlayerMonsterCatchesAndTheChoiceIsMadeOnce(string choice, int expectedMonsterRoles)
+    {
+        (FakeConnection human, FakeConnection monster) = StartHumanAndMonster();
+        CatchHuman(human, monster);
+        Assert.Equal("Caught", human.Last("player.state").GetProperty("status").GetString());
+        Assert.Equal(monster.PlayerId, human.Last("player.caught").GetProperty("caughtById").GetString());
+        Assert.Empty(monster.All("match.finished"));
+
+        Send(human, "catch.choice", new { choice });
+        Send(human, "catch.choice", new { choice });
+
+        Assert.Equal(expectedMonsterRoles, monster.All("player.roleChanged").Count(role =>
+            role.GetProperty("playerId").GetString() == human.PlayerId &&
+            role.GetProperty("role").GetString() == "Monster"));
+        Assert.Single(human.All("error.commandRejected"));
+        Assert.Empty(monster.Last("match.finished").GetProperty("escapedPlayerIds").EnumerateArray());
+        Assert.Equal(MatchState.Finished, _lobby.GetSummary(_owner.RoomCode).State);
+    }
+
+    [Fact]
+    public void HumanEscapesThroughTheStreetExitOfTheGroundFloor()
+    {
+        RoomJoinResponse join = _lobby.CreateRoom(new CreateRoomRequest { StartFloor = 1 });
+        using var match = new MatchOrchestrator(
+            _lobby.GetRequiredRoom(join.RoomCode), _lobby, _serializer, NullLogger<MatchOrchestrator>.Instance,
+            QuietBalance, runTickLoop: false);
+        var human = new FakeConnection(join.PlayerId);
+        match.Attach(human);
+        match.ProcessCommand(human, Command("player.ready", new { ready = true }));
+        match.ProcessCommand(human, Command("exit.use", new { }));
+        Assert.Equal("EXIT_OUT_OF_RANGE", human.Last("error.commandRejected").GetProperty("code").GetString());
+
+        for (int tick = 1; tick <= 120; tick++)
+        {
+            match.ProcessCommand(human, Command(
+                "input.move", new { forward = -1f, strafe = 0f, look = new { x = 0f, y = 0f }, sprint = false, tick }));
+            match.AdvanceTick();
+        }
+
+        match.ProcessCommand(human, Command("exit.use", new { }));
+
+        Assert.Equal("Escaped", human.Last("player.state").GetProperty("status").GetString());
+        Assert.Equal(join.PlayerId, Assert.Single(
+            human.Last("match.finished").GetProperty("escapedPlayerIds").EnumerateArray()).GetString());
+    }
+
+    [Fact]
+    public void LostHumanDoesNotKeepTheMatchForever()
+    {
+        (FakeConnection human, FakeConnection monster) = StartHumanAndMonster();
+        _match.Detach(human);
+        for (int tick = 0; tick < (QuietBalance.ReconnectSeconds * 20) - 5; tick++)
+        {
+            _match.AdvanceTick();
+        }
+
+        Assert.Empty(monster.All("match.finished"));
+        for (int tick = 0; tick < 10; tick++)
+        {
+            _match.AdvanceTick();
+        }
+
+        Assert.Single(monster.All("match.finished"));
+    }
+
+    [Fact]
+    public void MonstersHaveNoFlashlightAndCannotEscape()
+    {
+        (_, FakeConnection monster) = StartHumanAndMonster();
+        Send(monster, "flashlight.setEnabled", new { enabled = true });
+        Send(monster, "exit.use", new { });
+
+        Assert.All(monster.All("error.commandRejected"), item =>
+            Assert.Equal("ROLE_NOT_ALLOWED", item.GetProperty("code").GetString()));
+        Assert.Equal(2, monster.All("error.commandRejected").Count());
+    }
+
+    [Fact]
+    public void OneFuseCarriesTheElevatorOneFloorAndBurns()
+    {
+        FakeConnection player = StartSolo();
+        WalkToZ(player, -18f);
+        Send(player, "elevator.request", new { direction = "down" });
+        Assert.Equal("FUSE_REQUIRED", player.Last("error.commandRejected").GetProperty("code").GetString());
+
+        WalkToZ(player, 0f);
+        string door = FindFuse(player);
+        Assert.Single(player.Last("inventory.changed").GetProperty("items").EnumerateArray());
+        LeaveApartment(player, door);
+        WalkToZ(player, -18f);
+        Send(player, "elevator.request", new { direction = "down" });
+        Assert.Equal("corridor:4", SectionOf(player));
+        Assert.Empty(player.Last("inventory.changed").GetProperty("items").EnumerateArray());
+        Assert.Equal("FuseBurned", player.Last("world.sound").GetProperty("sound").GetString());
+
+        for (int tick = 0; tick < 60; tick++)
+        {
+            _match.AdvanceTick();
+        }
+
+        Send(player, "elevator.request", new { direction = "up" });
+        Assert.Equal("FUSE_REQUIRED", player.Last("error.commandRejected").GetProperty("code").GetString());
+        Assert.Equal("corridor:4", SectionOf(player));
+    }
+
+    [Fact]
+    public void FuseIsPickedUpOnceAndOnlyOneCanBeCarried()
+    {
+        FakeConnection player = StartSolo();
+        FindFuse(player);
+        JsonElement item = player.All("item.state").First();
+        Assert.False(player.Last("item.state").GetProperty("available").GetBoolean());
+
+        Send(player, "item.pickup", new { itemId = item.GetProperty("itemId").GetString() });
+        Assert.Equal("INVENTORY_FULL", player.Last("error.commandRejected").GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public void MonsterRidesWithoutAFuseOnlyWithoutHumans()
+    {
+        (FakeConnection human, FakeConnection monster) = StartHumanAndMonster();
+        WalkToZ(human, -18.8f);
+        WalkToZ(monster, -17.6f);
+        Send(monster, "elevator.request", new { direction = "down" });
+        Assert.Equal("FUSE_REQUIRED", monster.Last("error.commandRejected").GetProperty("code").GetString());
+
+        _match.Detach(human);
+        Send(monster, "elevator.request", new { direction = "down" });
+        Assert.Equal("corridor:4", SectionOf(monster));
+    }
+
+    [Fact]
+    public void AbandonedPlaceIsFreedAndRemainingPlayersStart()
+    {
+        RoomJoinResponse guest = _lobby.JoinRoom(_owner.RoomCode);
+        FakeConnection owner = Connect(_owner);
+        Ready(owner);
+        Assert.Equal(MatchState.Waiting, State);
+
+        Room room = _lobby.GetRequiredRoom(_owner.RoomCode);
+        string[] expired = room.RemoveExpiredWaitingPlayers(DateTimeOffset.UtcNow.AddSeconds(1));
+        _match.RemoveWaitingPlayers(expired);
+
+        Assert.Equal([guest.PlayerId], expired);
+        Assert.Equal(MatchState.Running, State);
+    }
+
+    [Fact]
+    public void AbandonedRoomsAreRemoved()
+    {
+        using var connections = new ConnectionManager(_lobby, _serializer, NullLoggerFactory.Instance, new GameBalanceConfig());
+
+        connections.RemoveAbandoned(DateTimeOffset.UtcNow);
+        Assert.NotNull(_lobby.GetRoom(_owner.RoomCode));
+
+        connections.RemoveAbandoned(DateTimeOffset.UtcNow + ConnectionManager.LobbyDisconnectGrace + TimeSpan.FromSeconds(1));
+        Assert.Null(_lobby.GetRoom(_owner.RoomCode));
+    }
+
+    private MatchState State => _lobby.GetSummary(_owner.RoomCode).State;
+
+    private FakeConnection Connect(RoomJoinResponse join)
+    {
+        var connection = new FakeConnection(join.PlayerId);
+        _match.Attach(connection);
+        return connection;
+    }
+
+    private FakeConnection StartSolo()
+    {
+        FakeConnection connection = Connect(_owner);
+        Ready(connection);
+        return connection;
+    }
+
+    private (FakeConnection Human, FakeConnection Monster) StartHumanAndMonster()
+    {
+        FakeConnection human = Connect(_owner);
+        FakeConnection monster = Connect(_lobby.JoinRoom(_owner.RoomCode, new JoinRoomRequest { Role = PlayerRole.Monster }));
+        Ready(human);
+        Ready(monster);
+        return (human, monster);
+    }
+
+    private void CatchHuman(FakeConnection human, FakeConnection monster)
+    {
+        bool isAhead = PositionOf(human).GetProperty("z").GetDouble() < PositionOf(monster).GetProperty("z").GetDouble();
+        Move(monster, forward: 0, lookX: isAhead ? 0f : (float)(Math.PI / 0.0022));
+        for (int tick = 0; tick < 300 && !human.All("player.caught").Any(); tick++)
+        {
+            double distance = Math.Abs(
+                PositionOf(human).GetProperty("z").GetDouble() - PositionOf(monster).GetProperty("z").GetDouble());
+            Move(monster, forward: distance > 0.8 ? 1f : 0f);
+            _match.AdvanceTick();
+        }
+    }
+
+    private void Ready(FakeConnection connection) => Send(connection, "player.ready", new { ready = true });
+
+    /// <summary>Turns left, walks up to the anomalous door next to the spawn point and opens it.</summary>
+    private string OpenNearestDoor(FakeConnection player)
+    {
+        double z = PositionOf(player).GetProperty("z").GetDouble();
+        JsonElement door = player.Last("world.sectionPrepare").GetProperty("doorEndpoints").EnumerateArray()
+            .Where(candidate => candidate.GetProperty("localPosition").GetProperty("x").GetDouble() < 0 &&
+                LinkOf(player, candidate.GetProperty("endpointId").GetString()!) is null)
+            .MinBy(candidate => Math.Abs(candidate.GetProperty("localPosition").GetProperty("z").GetDouble() - z));
+        double doorZ = door.GetProperty("localPosition").GetProperty("z").GetDouble();
+        for (int step = 0; Math.Abs(PositionOf(player).GetProperty("z").GetDouble() - doorZ) > 0.1 && step < 200; step++)
+        {
+            Move(player, forward: doorZ < PositionOf(player).GetProperty("z").GetDouble() ? 0.5f : -0.5f);
+            _match.AdvanceTick();
+            _match.AdvanceTick();
+        }
+
+        Move(player, forward: 0, lookX: (float)(-Math.PI / 2 / 0.0022));
+        string id = door.GetProperty("endpointId").GetString()!;
+        Send(player, "door.interact", new { endpointId = id, action = "open" });
+        return id;
+    }
+
+    /// <summary>Walks along the corridor without turning, so the player has to look along it.</summary>
+    private void WalkToZ(FakeConnection player, float z)
+    {
+        FaceYaw(player, 0f);
+        for (int step = 0; step < 400; step++)
+        {
+            double distance = PositionOf(player).GetProperty("z").GetDouble() - z;
+            if (Math.Abs(distance) < 0.05)
+            {
+                return;
+            }
+
+            Move(player, forward: (float)Math.Clamp(distance / 0.3, -1, 1));
+            _match.AdvanceTick();
+            _match.AdvanceTick();
+        }
+
+        Assert.Fail($"The player is stuck at {PositionOf(player)}.");
+    }
+
+    private void FaceYaw(FakeConnection player, double yaw)
+    {
+        JsonElement rotation = player.Last("player.state").GetProperty("position").GetProperty("localRotation");
+        double current = 2 * Math.Atan2(rotation.GetProperty("y").GetDouble(), rotation.GetProperty("w").GetDouble());
+        Move(player, forward: 0, lookX: (float)((current - yaw) / 0.0022));
+        _match.AdvanceTick();
+        _match.AdvanceTick();
+    }
+
+    private void WalkTo(FakeConnection player, double x, double z)
+    {
+        for (int step = 0; step < 200; step++)
+        {
+            double dx = x - PositionOf(player).GetProperty("x").GetDouble();
+            double dz = z - PositionOf(player).GetProperty("z").GetDouble();
+            double distance = Math.Sqrt((dx * dx) + (dz * dz));
+            if (distance < 0.08)
+            {
+                return;
+            }
+
+            FaceYaw(player, Math.Atan2(-dx, -dz));
+            Move(player, forward: (float)Math.Min(1, distance / 0.3));
+            _match.AdvanceTick();
+            _match.AdvanceTick();
+        }
+
+        Assert.Fail($"The player is stuck at {PositionOf(player)}.");
+    }
+
+    private string FindFuse(FakeConnection player)
+    {
+        string door = OpenNearestDoor(player);
+        Walk(player, 160);
+        JsonElement fuse = player.Last("item.state");
+        Assert.Equal(SectionOf(player), fuse.GetProperty("sectionId").GetString());
+        JsonElement position = fuse.GetProperty("localPosition");
+        WalkTo(player, 0, 0);
+        WalkTo(player, position.GetProperty("x").GetDouble() * 0.5, position.GetProperty("z").GetDouble() * 0.5);
+        Send(player, "item.pickup", new { itemId = fuse.GetProperty("itemId").GetString() });
+        return door;
+    }
+
+    private void LeaveApartment(FakeConnection player, string corridorDoor)
+    {
+        WalkTo(player, 0, 0);
+        WalkTo(player, -1.3, 0);
+        FaceYaw(player, Math.PI / 2);
+        Assert.NotEqual("Closed", player.All("door.state").Last(state =>
+            state.GetProperty("endpointId").GetString() == corridorDoor).GetProperty("state").GetString());
+        Walk(player, 40);
+        Assert.StartsWith("corridor:", SectionOf(player));
+        WalkTo(player, 0, PositionOf(player).GetProperty("z").GetDouble());
+    }
+
+    private static string? LinkOf(FakeConnection player, string endpointId) => player.All("door.state")
+        .Last(state => state.GetProperty("endpointId").GetString() == endpointId).GetProperty("linkId").GetString();
+
+    private void Walk(FakeConnection player, int maximumSteps)
+    {
+        string start = SectionOf(player);
+        for (int step = 0; step < maximumSteps && SectionOf(player) == start; step++)
+        {
+            Move(player, forward: 1);
+            _match.AdvanceTick();
+        }
+    }
+
+    private static IEnumerable<string> DoorStates(FakeConnection player)
+    {
+        string section = SectionOf(player);
+        return player.All("door.state")
+            .Where(state => state.GetProperty("endpointId").GetString()!.StartsWith(section, StringComparison.Ordinal))
+            .GroupBy(state => state.GetProperty("endpointId").GetString())
+            .Select(group => group.Last().GetProperty("state").GetString()!);
+    }
+
+    private static string SectionOf(FakeConnection player) =>
+        player.Last("player.state").GetProperty("position").GetProperty("sectionId").GetString()!;
+
+    private static JsonElement PositionOf(FakeConnection player) =>
+        player.Last("player.state").GetProperty("position").GetProperty("localPosition");
+
+    private void Move(FakeConnection player, float forward, float lookX = 0, float lookY = 0)
+    {
+        long tick = _inputTicks[player] = _inputTicks.GetValueOrDefault(player) + 1;
+        Send(player, "input.move", new { forward, strafe = 0f, look = new { x = lookX, y = lookY }, sprint = false, tick });
+    }
+
+    private void Send(FakeConnection connection, string type, object payload) =>
+        _match.ProcessCommand(connection, Command(type, payload));
+
+    private static MessageEnvelope Command(string type, object payload) => new()
+    {
+        ProtocolVersion = 1,
+        Type = type,
+        CommandId = Guid.NewGuid().ToString(),
+        Payload = JsonSerializer.SerializeToElement(payload)
+    };
+
+    private sealed class FakeConnection(string playerId) : IPlayerConnection
+    {
+        private readonly List<(string Type, JsonElement Payload)> _events = [];
+
+        public string PlayerId { get; } = playerId;
+        public WebSocketCloseStatus? CloseStatus { get; private set; }
+
+        public void Send(string json)
+        {
+            JsonElement root = JsonDocument.Parse(json).RootElement;
+            _events.Add((root.GetProperty("type").GetString()!, root.GetProperty("payload")));
+        }
+
+        public void RequestClose(WebSocketCloseStatus status, string reason) => CloseStatus ??= status;
+
+        public IEnumerable<JsonElement> All(string type) =>
+            _events.Where(item => item.Type == type).Select(item => item.Payload);
+
+        public JsonElement Last(string type) => _events.FindLast(item => item.Type == type).Payload;
+    }
+}

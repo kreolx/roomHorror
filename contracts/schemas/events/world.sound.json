@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "events/world.sound.json",
+  "title": "world.sound event",
+  "allOf": [
+    {
+      "$ref": "../envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "world.sound"
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sound",
+        "sectionId",
+        "localPosition"
+      ],
+      "properties": {
+        "sound": {
+          "type": "string",
+          "enum": [
+            "DoorKnock",
+            "FuseBurned"
+          ]
+        },
+        "sectionId": {
+          "type": "string"
+        },
+        "localPosition": {
+          "$ref": "../common.json#/$defs/Vector3"
+        }
+      }
+    }
+  },
+  "required": [
+    "matchId",
+    "serverTick",
+    "sequence"
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "events/player.state.json",
+  "title": "player.state event",
+  "allOf": [
+    {
+      "$ref": "../envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "player.state"
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "playerId",
+        "lastInputTick",
+        "position",
+        "teleportRevision",
+        "stamina",
+        "sprintExhausted",
+        "status",
+        "flashlightOn",
+        "blindedSeconds",
+        "humansRemaining"
+      ],
+      "properties": {
+        "playerId": {
+          "type": "string"
+        },
+        "lastInputTick": {
+          "type": "integer"
+        },
+        "position": {
+          "$ref": "../common.json#/$defs/WorldPosition"
+        },
+        "teleportRevision": {
+          "type": "integer"
+        },
+        "stamina": {
+          "type": "number"
+        },
+        "sprintExhausted": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Active",
+            "Caught",
+            "Escaped",
+            "Left"
+          ]
+        },
+        "flashlightOn": {
+          "type": "boolean"
+        },
+        "blindedSeconds": {
+          "type": "number"
+        },
+        "humansRemaining": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  "required": [
+    "matchId",
+    "serverTick",
+    "sequence"
+  ]
+}

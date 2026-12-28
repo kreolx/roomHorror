@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "commands/section.ready.json",
+  "title": "section.ready command",
+  "allOf": [
+    { "$ref": "../envelope.json" }
+  ],
+  "properties": {
+    "type": { "const": "section.ready" },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sectionId"],
+      "properties": {
+        "sectionId": { "type": "string" }
+      }
+    }
+  },
+  "required": ["commandId"]
+}

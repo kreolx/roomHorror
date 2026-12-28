@@ -1,0 +1,206 @@
+using System.Numerics;
+using RoomHorror.Api.CommandIdempotency;
+using RoomHorror.Api.Protocol;
+using RoomHorror.Game.Core;
+using RoomHorror.Game.Items;
+using RoomHorror.Game.Monsters;
+using ElevatorModel = RoomHorror.Game.Core.Elevator;
+
+namespace RoomHorror.Api.Match;
+
+/// <summary>Builds protocol events and queues them for individual players. It makes no gameplay decisions.</summary>
+internal sealed class MatchEventSender(string matchId, EnvelopeSerializer serializer)
+{
+    private const string FuseItemType = "Fuse";
+    private long _sequence;
+
+    public long ServerTick { get; set; }
+
+    public void SessionState(PlayerSession recipient, MatchState state) =>
+        Send(recipient, "session.state", new SessionStatePayload { PlayerId = recipient.PlayerId, State = state });
+
+    public void RoleChanged(PlayerSession recipient, PlayerSession player) =>
+        Send(recipient, "player.roleChanged", new PlayerRoleChangedPayload { PlayerId = player.PlayerId, Role = player.Role });
+
+    public void CommandRejected(PlayerSession recipient, string commandId, CommandOutcome outcome) =>
+        Send(recipient, "error.commandRejected", new ErrorCommandRejectedPayload
+        {
+            CommandId = commandId,
+            Code = outcome.ErrorCode ?? "COMMAND_REJECTED",
+            Message = outcome.ErrorMessage ?? "The command was rejected."
+        });
+
+    public void Pong(PlayerSession recipient) => Send(recipient, "pong", new EmptyPayload());
+
+    /// <summary>Sends everything a client needs to show a section: template, doors, items and the elevator.</summary>
+    public void Section(PlayerSession recipient, WorldGraph world, SectionNode section, IEnumerable<FuseItem> items)
+    {
+        DoorEndpoint[] doors = section.DoorEndpointIds.Select(id => world.Endpoints[id]).ToArray();
+        Send(recipient, "world.sectionPrepare", new WorldSectionPreparePayload
+        {
+            SectionId = section.Id,
+            SectionType = section.SectionType,
+            TemplateId = section switch
+            {
+                CorridorNode { HasStreetExit: true } => "corridor-exit-graybox",
+                CorridorNode => "corridor-graybox",
+                _ => "apartment-graybox"
+            },
+            DoorEndpoints = doors.Select(door => new DoorEndpointInfoDto
+            {
+                EndpointId = door.Id,
+                LocalPosition = ToDto(door.LocalTransform.LocalPosition),
+                LocalRotation = ToDto(door.LocalTransform.LocalRotation)
+            }).ToArray()
+        });
+        foreach (DoorEndpoint door in doors)
+        {
+            Door(recipient, door);
+        }
+
+        foreach (FuseItem item in items)
+        {
+            Item(recipient, item, isAvailable: true);
+        }
+
+        if (section is CorridorNode corridor)
+        {
+            Elevator(recipient, corridor.Elevator);
+        }
+    }
+
+    public void Door(PlayerSession recipient, DoorEndpoint door) =>
+        Send(recipient, "door.state", new DoorStatePayload
+        {
+            EndpointId = door.Id,
+            State = door.State,
+            Revision = door.Revision,
+            LinkId = door.LinkId
+        }, door.Revision);
+
+    public void Elevator(PlayerSession recipient, ElevatorModel elevator) =>
+        Send(recipient, "elevator.state", new ElevatorStatePayload
+        {
+            ElevatorId = elevator.Id,
+            Floor = elevator.Floor,
+            State = elevator.State
+        }, elevator.Revision);
+
+    public void Teleport(PlayerSession player) =>
+        Send(player, "world.teleport", new WorldTeleportPayload
+        {
+            PlayerId = player.PlayerId,
+            Position = PositionOf(player),
+            TeleportRevision = player.TeleportRevision
+        });
+
+    /// <summary>Acknowledges the player's inputs together with the state those inputs produced.</summary>
+    public void PlayerState(PlayerSession player, int humansRemaining) =>
+        Send(player, "player.state", new PlayerStatePayload
+        {
+            PlayerId = player.PlayerId,
+            LastInputTick = player.LastProcessedInputTick,
+            Position = PositionOf(player),
+            TeleportRevision = player.TeleportRevision,
+            Stamina = player.Movement.Stamina,
+            SprintExhausted = player.Movement.SprintExhausted,
+            Status = player.Status,
+            FlashlightOn = player.FlashlightOn,
+            BlindedSeconds = player.MonsterCondition.BlindRemaining,
+            HumansRemaining = humansRemaining
+        });
+
+    public void PlayerCaught(PlayerSession recipient, string playerId, string caughtById) =>
+        Send(recipient, "player.caught", new PlayerCaughtPayload { PlayerId = playerId, CaughtById = caughtById });
+
+    public void PlayerEscaped(PlayerSession recipient, string playerId) =>
+        Send(recipient, "player.escaped", new PlayerEscapedPayload { PlayerId = playerId });
+
+    public void MatchFinished(PlayerSession recipient, string[] escapedPlayerIds) =>
+        Send(recipient, "match.finished", new MatchFinishedPayload { EscapedPlayerIds = escapedPlayerIds });
+
+    public void Sound(PlayerSession recipient, SoundKind sound, string sectionId, Vector3 position) =>
+        Send(recipient, "world.sound", new WorldSoundPayload
+        {
+            Sound = sound,
+            SectionId = sectionId,
+            LocalPosition = ToDto(position)
+        });
+
+    public void Item(PlayerSession recipient, FuseItem item, bool isAvailable) =>
+        Send(recipient, "item.state", new ItemStatePayload
+        {
+            ItemId = item.Id,
+            ItemType = FuseItemType,
+            SectionId = item.SectionId,
+            LocalPosition = ToDto(item.Position),
+            Available = isAvailable
+        });
+
+    public void Inventory(PlayerSession player) =>
+        Send(player, "inventory.changed", new InventoryChangedPayload
+        {
+            PlayerId = player.PlayerId,
+            Revision = player.InventoryRevision,
+            Items = player.CarriedFuseId is null
+                ? []
+                : [new InventoryItemDto { ItemId = player.CarriedFuseId, ItemType = FuseItemType, Quantity = 1 }]
+        });
+
+    public void Snapshot(PlayerSession recipient, IEnumerable<PlayerSession> visiblePlayers, IEnumerable<Monster> visibleMonsters) =>
+        Send(recipient, "entity.snapshot", new EntitySnapshotPayload
+        {
+            Entities = visiblePlayers.Select(player => new EntitySnapshotDto
+            {
+                EntityId = player.PlayerId,
+                Role = player.Role,
+                State = player.MonsterCondition.IsBlinded ? EntityState.Blinded : EntityState.Normal,
+                FlashlightOn = player.FlashlightOn,
+                Position = PositionOf(player),
+                Revision = player.EntityRevision
+            }).Concat(visibleMonsters.Select(monster => new EntitySnapshotDto
+            {
+                EntityId = monster.Id,
+                Role = PlayerRole.Monster,
+                State = monster.State switch
+                {
+                    MonsterState.Blinded => EntityState.Blinded,
+                    MonsterState.Chase => EntityState.Chasing,
+                    _ => EntityState.Normal
+                },
+                FlashlightOn = false,
+                Position = new WorldPositionDto
+                {
+                    SectionId = monster.SectionId,
+                    LocalPosition = ToDto(monster.Movement.Position),
+                    LocalRotation = ToDto(Quaternion.CreateFromYawPitchRoll(monster.Yaw, 0f, 0f))
+                },
+                Revision = monster.Revision
+            })).ToArray()
+        });
+
+    private void Send<TPayload>(PlayerSession recipient, string type, TPayload payload, long? revision = null)
+    {
+        recipient.Connection?.Send(serializer.Serialize(new ServerEventEnvelope<TPayload>
+        {
+            ProtocolVersion = ProtocolConstants.Version,
+            Type = type,
+            MatchId = matchId,
+            ServerTick = ServerTick,
+            Sequence = ++_sequence,
+            Revision = revision,
+            Payload = payload
+        }));
+    }
+
+    private static WorldPositionDto PositionOf(PlayerSession player) => new()
+    {
+        SectionId = player.CurrentSectionId,
+        LocalPosition = ToDto(player.LocalPosition),
+        LocalRotation = ToDto(player.LocalRotation)
+    };
+
+    private static Vector3Dto ToDto(Vector3 value) => new() { X = value.X, Y = value.Y, Z = value.Z };
+
+    private static QuaternionDto ToDto(Quaternion value) => new() { X = value.X, Y = value.Y, Z = value.Z, W = value.W };
+}

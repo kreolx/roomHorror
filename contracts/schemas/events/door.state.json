@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "events/door.state.json",
+  "title": "door.state event",
+  "allOf": [
+    { "$ref": "../envelope.json" }
+  ],
+  "properties": {
+    "type": { "const": "door.state" },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["endpointId", "state", "revision", "linkId"],
+      "properties": {
+        "endpointId": { "type": "string" },
+        "state": { "$ref": "../common.json#/$defs/DoorState" },
+        "revision": { "type": "integer" },
+        "linkId": {
+          "anyOf": [
+            { "type": "string" },
+            { "type": "null" }
+          ]
+        }
+      }
+    }
+  },
+  "required": ["matchId", "serverTick", "sequence"]
+}

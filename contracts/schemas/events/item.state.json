@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "events/item.state.json",
+  "title": "item.state event",
+  "allOf": [
+    {
+      "$ref": "../envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "item.state"
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "itemId",
+        "itemType",
+        "sectionId",
+        "localPosition",
+        "available"
+      ],
+      "properties": {
+        "itemId": {
+          "type": "string"
+        },
+        "itemType": {
+          "type": "string"
+        },
+        "sectionId": {
+          "type": "string"
+        },
+        "localPosition": {
+          "$ref": "../common.json#/$defs/Vector3"
+        },
+        "available": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "required": [
+    "matchId",
+    "serverTick",
+    "sequence"
+  ]
+}

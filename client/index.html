@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#080b10" />
+    <title>Room Horror — Graybox</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: #080b10;
+        color: #e9edf2;
+        font-synthesis: none;
+      }
+
+      * { box-sizing: border-box; }
+      html, body, #app { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+      body { overscroll-behavior: none; }
+      button, input, select { font: inherit; }
+      button { touch-action: manipulation; }
+      [hidden] { display: none !important; }
+
+      #app { position: relative; isolation: isolate; background: #080b10; }
+      #canvas-mount, #game-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+      #game-canvas { display: block; outline: none; touch-action: none; }
+      #hud, #touch-controls { position: absolute; inset: 0; pointer-events: none; }
+
+      .hud-crosshair {
+        position: absolute; left: 50%; top: 50%; width: 18px; height: 18px;
+        transform: translate(-50%, -50%); opacity: 0.8;
+      }
+      .hud-crosshair::before, .hud-crosshair::after {
+        content: ""; position: absolute; background: rgba(238, 244, 248, 0.9);
+        box-shadow: 0 0 2px #000;
+      }
+      .hud-crosshair::before { width: 2px; height: 14px; left: 8px; top: 2px; }
+      .hud-crosshair::after { width: 14px; height: 2px; left: 2px; top: 8px; }
+
+      .hud-floor {
+        position: absolute; top: max(18px, env(safe-area-inset-top)); left: max(20px, env(safe-area-inset-left));
+        padding: 8px 12px; border-left: 2px solid #a5b7c5; background: rgba(5, 8, 12, 0.68);
+        letter-spacing: 0.12em; text-transform: uppercase; font-size: 12px;
+      }
+      .hud-floor strong { display: block; margin-top: 2px; font-size: 20px; letter-spacing: 0.04em; }
+      .hud-connection { margin-top: 4px; color: #94a1aa; font-size: 10px; letter-spacing: 0.05em; }
+
+      .hud-status {
+        position: absolute; left: max(20px, env(safe-area-inset-left)); bottom: max(24px, env(safe-area-inset-bottom));
+        width: min(280px, 40vw); display: grid; gap: 10px; padding: 12px;
+        border: 1px solid rgba(164, 182, 196, 0.2); background: rgba(5, 8, 12, 0.72);
+      }
+      .hud-meter-label { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 5px; color: #cbd4da; font-size: 11px; letter-spacing: 0.09em; text-transform: uppercase; }
+      .hud-meter-track { height: 7px; overflow: hidden; background: #252d33; }
+      .hud-meter-fill { width: 100%; height: 100%; transform-origin: left; background: #b6d7c1; transition: transform 80ms linear, background-color 120ms; }
+      .hud-meter-fill.is-low { background: #d59a86; }
+      .hud-flashlight.is-enabled { color: #f3dda0; }
+
+      .hud-prompt {
+        position: absolute; left: 50%; bottom: 18%; max-width: min(540px, 80vw); transform: translateX(-50%);
+        padding: 7px 12px; border-radius: 2px; background: rgba(5, 8, 12, 0.7); color: #e8edf0;
+        text-align: center; font-size: 13px; line-height: 1.4; opacity: 0; transition: opacity 120ms;
+      }
+      .hud-prompt.is-visible { opacity: 1; }
+      .hud-help {
+        position: absolute; left: 50%; top: max(20px, env(safe-area-inset-top)); transform: translateX(-50%);
+        color: rgba(224, 232, 237, 0.76); font-size: 12px; text-align: center; text-shadow: 0 1px 3px #000;
+      }
+
+      .lobby-panel {
+        position: absolute; top: max(18px, env(safe-area-inset-top)); right: max(18px, env(safe-area-inset-right));
+        width: 250px; padding: 16px; border: 1px solid rgba(164, 182, 196, 0.25);
+        background: rgba(7, 11, 16, 0.92); box-shadow: 0 10px 35px rgba(0, 0, 0, 0.35); pointer-events: auto;
+      }
+      .lobby-panel h1 { margin: 0; font-size: 17px; letter-spacing: 0.15em; text-transform: uppercase; }
+      .lobby-panel p { margin: 5px 0 16px; color: #8f9ca6; font-size: 11px; }
+      .lobby-panel fieldset { display: grid; gap: 7px; margin: 0 0 13px; padding: 0; border: 0; }
+      .lobby-panel legend, .lobby-panel label { color: #bac5cc; font-size: 12px; }
+      .lobby-panel legend { margin-bottom: 7px; }
+      .lobby-panel .role-option { display: flex; align-items: center; gap: 8px; }
+      .lobby-panel input[type="text"] { width: 100%; margin: 6px 0 10px; padding: 9px; border: 1px solid #38444d; border-radius: 0; outline: none; background: #10171d; color: #edf1f4; text-transform: uppercase; }
+      .lobby-panel input[type="text"]:focus { border-color: #8ba5b7; }
+      .lobby-players { margin: 0 0 8px; padding: 0; list-style: none; color: #bac5cc; font-size: 12px; line-height: 1.6; }
+      .lobby-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+      .lobby-actions button { padding: 8px; border: 1px solid #38444d; background: #182129; color: #c3ced6; font-size: 11px; cursor: pointer; }
+      .lobby-actions button:disabled { color: #77858f; cursor: default; }
+      .lobby-ready { padding: 9px; border: 1px solid #4c6353; background: #1d2b22; color: #cfe3d5; font-size: 12px; cursor: pointer; }
+      .lobby-note { margin: 12px 0 0 !important; line-height: 1.4; }
+
+      .touch-look-zone { position: absolute; top: 0; right: 0; bottom: 0; width: 58%; pointer-events: auto; touch-action: none; }
+      .touch-joystick {
+        position: absolute; left: max(22px, env(safe-area-inset-left)); bottom: max(28px, env(safe-area-inset-bottom));
+        width: 154px; height: 154px; border: 2px solid rgba(211, 224, 232, 0.26); border-radius: 50%;
+        background: rgba(9, 14, 19, 0.24); pointer-events: auto; touch-action: none;
+      }
+      .touch-joystick-knob {
+        position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px;
+        border: 1px solid rgba(224, 235, 241, 0.45); border-radius: 50%; background: rgba(168, 188, 200, 0.24);
+        will-change: transform;
+      }
+      .touch-actions {
+        position: absolute; right: max(20px, env(safe-area-inset-right)); bottom: max(24px, env(safe-area-inset-bottom));
+        display: grid; grid-template-columns: repeat(2, 76px); gap: 12px; pointer-events: none;
+      }
+      .touch-button {
+        min-width: 76px; min-height: 58px; padding: 7px; border: 1px solid rgba(213, 226, 234, 0.38); border-radius: 8px;
+        background: rgba(9, 14, 19, 0.58); color: #e0e8ed; font-size: 11px; font-weight: 650; letter-spacing: 0.05em;
+        pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none;
+      }
+      .touch-button:active, .touch-button.is-held { background: rgba(141, 169, 185, 0.52); }
+      .touch-sprint { grid-column: 1 / -1; min-height: 50px; }
+
+      .hud-fuse.is-ready .hud-meter-label { color: #ffc46b; }
+      .hud-objective { max-width: 220px; margin-top: 6px; color: #cbb8a4; font-size: 11px; letter-spacing: 0.03em; text-transform: none; }
+      .match-glare { position: absolute; inset: 0; background: #fffdf2; opacity: 0; pointer-events: none; }
+      .match-overlay {
+        position: absolute; inset: 0; z-index: 10; display: grid; place-content: center; justify-items: center; gap: 14px;
+        padding: 24px; background: radial-gradient(circle, rgba(12, 6, 6, 0.72), rgba(3, 1, 1, 0.97)); text-align: center;
+      }
+      .match-overlay[data-kind="caught"] { background: radial-gradient(circle, rgba(70, 4, 4, 0.7), rgba(8, 0, 0, 0.98)); }
+      .match-overlay h2 { margin: 0; font-size: clamp(28px, 7vw, 54px); letter-spacing: 0.08em; text-transform: uppercase; }
+      .match-overlay p { max-width: 460px; margin: 0; color: #c0b4ae; line-height: 1.5; }
+      .match-overlay-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 10px; }
+      .match-overlay-actions button { min-width: 170px; padding: 13px 18px; border: 1px solid #5b5552; background: #17120f; color: #eee4dd; cursor: pointer; }
+      .match-overlay-actions .is-dangerous { border-color: #a5362c; background: #46100c; }
+
+      .recovery-overlay {
+        position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; padding: 24px;
+        background: rgba(4, 7, 10, 0.94); text-align: center; pointer-events: auto;
+      }
+      .recovery-overlay div { max-width: 440px; }
+      .recovery-overlay h2 { margin: 0 0 8px; font-size: 20px; }
+      .recovery-overlay p { margin: 0; color: #aab5bc; line-height: 1.5; }
+      .fatal-error { color: #efb4a4 !important; white-space: pre-wrap; }
+
+      @media (max-width: 700px) {
+        .lobby-panel { width: 210px; padding: 12px; }
+        .hud-help { display: none; }
+        .hud-status { left: auto; right: max(12px, env(safe-area-inset-right)); top: max(18px, env(safe-area-inset-top)); bottom: auto; width: 160px; padding: 8px; }
+        .hud-floor { padding: 6px 9px; }
+        .hud-floor strong { font-size: 16px; }
+        .hud-prompt { bottom: 28%; }
+      }
+
+      @media (max-height: 500px) {
+        .touch-joystick { width: 126px; height: 126px; }
+        .touch-actions { grid-template-columns: repeat(2, 68px); gap: 8px; }
+        .touch-button { min-width: 68px; min-height: 48px; }
+        .hud-status { left: auto; right: max(12px, env(safe-area-inset-right)); top: 10px; bottom: auto; width: 160px; padding: 8px; }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <div id="canvas-mount"><canvas id="game-canvas" tabindex="0" aria-label="Room Horror game view"></canvas></div>
+      <div id="hud"></div>
+      <div id="lobby"></div>
+      <div id="touch-controls" hidden></div>
+      <div id="recovery-overlay" class="recovery-overlay" role="alert" hidden>
+        <div>
+          <h2 id="recovery-title">Restoring graphics</h2>
+          <p id="recovery-message">The graphics context was interrupted. The game will resume when the browser restores it.</p>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

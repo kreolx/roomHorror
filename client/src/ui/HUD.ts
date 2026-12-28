@@ -1,0 +1,135 @@
+export interface HUDState {
+  readonly floor: number;
+  readonly stamina: number;
+  readonly maxStamina: number;
+  readonly interactionPrompt: string;
+  readonly flashlightCharge: number;
+  readonly flashlightEnabled: boolean;
+  readonly pointerLocked: boolean;
+  readonly touchActive: boolean;
+  readonly connectionState: string;
+  /** Empty outside of a match. */
+  readonly objective: string;
+  readonly hasFlashlight: boolean;
+  readonly hasFuse: boolean;
+}
+
+export class HUD {
+  private readonly crosshair: HTMLDivElement;
+  private readonly floorValue: HTMLElement;
+  private readonly connection: HTMLDivElement;
+  private readonly staminaValue: HTMLSpanElement;
+  private readonly staminaFill: HTMLDivElement;
+  private readonly flashlight: HTMLDivElement;
+  private readonly flashlightValue: HTMLSpanElement;
+  private readonly prompt: HTMLDivElement;
+  private readonly help: HTMLDivElement;
+  private readonly objective: HTMLDivElement;
+  private readonly fuse: HTMLDivElement;
+  private readonly fuseValue: HTMLSpanElement;
+
+  public constructor(private readonly root: HTMLElement) {
+    this.root.innerHTML = `
+      <div class="hud-crosshair" aria-hidden="true"></div>
+      <div class="hud-floor">
+        Current floor
+        <strong>07</strong>
+        <div class="hud-connection">OFFLINE</div>
+        <div class="hud-objective"></div>
+      </div>
+      <div class="hud-help"></div>
+      <div class="hud-prompt" role="status" aria-live="polite"></div>
+      <div class="hud-status">
+        <div>
+          <div class="hud-meter-label"><span>Stamina</span><span class="hud-stamina-value">100</span></div>
+          <div class="hud-meter-track"><div class="hud-meter-fill"></div></div>
+        </div>
+        <div class="hud-flashlight">
+          <div class="hud-meter-label"><span>Flashlight</span><span class="hud-flashlight-value">100% · OFF</span></div>
+        </div>
+        <div class="hud-fuse">
+          <div class="hud-meter-label"><span>Elevator fuse</span><span class="hud-fuse-value">NONE</span></div>
+        </div>
+      </div>
+    `;
+    this.crosshair = this.required<HTMLDivElement>(".hud-crosshair");
+    this.floorValue = this.required<HTMLElement>(".hud-floor strong");
+    this.connection = this.required<HTMLDivElement>(".hud-connection");
+    this.staminaValue = this.required<HTMLSpanElement>(".hud-stamina-value");
+    this.staminaFill = this.required<HTMLDivElement>(".hud-meter-fill");
+    this.flashlight = this.required<HTMLDivElement>(".hud-flashlight");
+    this.flashlightValue = this.required<HTMLSpanElement>(".hud-flashlight-value");
+    this.prompt = this.required<HTMLDivElement>(".hud-prompt");
+    this.help = this.required<HTMLDivElement>(".hud-help");
+    this.fuse = this.required<HTMLDivElement>(".hud-fuse");
+    this.fuseValue = this.required<HTMLSpanElement>(".hud-fuse-value");
+    this.objective = this.required<HTMLDivElement>(".hud-objective");
+  }
+
+  public update(state: HUDState): void {
+    this.setFloor(state.floor);
+    this.setStamina(state.stamina, state.maxStamina);
+    this.setInteractionPrompt(state.interactionPrompt);
+    this.setFlashlight(state.flashlightCharge, state.flashlightEnabled);
+    this.setConnectionState(state.connectionState);
+    this.objective.textContent = state.objective;
+    this.flashlight.hidden = !state.hasFlashlight;
+    this.fuse.hidden = !state.hasFlashlight; // Humans carry both, monsters neither.
+    this.fuse.classList.toggle("is-ready", state.hasFuse);
+    this.fuseValue.textContent = state.hasFuse ? "READY" : "NONE";
+    const gameInputActive = state.pointerLocked || state.touchActive;
+    this.crosshair.style.opacity = gameInputActive ? "0.85" : "0.35";
+    this.help.textContent = state.touchActive
+      ? "Left stick: move · Drag right side: look"
+      : state.pointerLocked
+        ? "WASD move · Shift sprint · E interact · F flashlight (aim at its face) · ↑↓ elevator · Esc release"
+        : "Click the scene to capture mouse · WASD move · Shift sprint · E interact · F flashlight";
+  }
+
+  public setFloor(floor: number): void {
+    this.floorValue.textContent = String(floor).padStart(2, "0");
+  }
+
+  public setStamina(value: number, maximum = 100): void {
+    const ratio = maximum > 0 ? Math.min(1, Math.max(0, value / maximum)) : 0;
+    this.staminaValue.textContent = String(Math.round(value));
+    this.staminaFill.style.transform = `scaleX(${ratio.toFixed(3)})`;
+    this.staminaFill.classList.toggle("is-low", ratio < 0.25);
+  }
+
+  public setInteractionPrompt(text: string): void {
+    // The prompt is a live region: rewriting the same text every frame makes screen readers repeat it.
+    if (this.prompt.textContent !== text) {
+      this.prompt.textContent = text;
+      this.prompt.classList.toggle("is-visible", text.length > 0);
+    }
+  }
+
+  public setFlashlight(charge: number, enabled: boolean): void {
+    const boundedCharge = Math.min(100, Math.max(0, charge));
+    this.flashlightValue.textContent = `${Math.round(boundedCharge)}% · ${enabled ? "ON" : "OFF"}`;
+    this.flashlight.classList.toggle("is-enabled", enabled);
+  }
+
+  public setConnectionState(state: string): void {
+    this.connection.textContent = state === "connected"
+      ? "CONNECTED"
+      : state === "connecting"
+        ? "CONNECTING…"
+        : state === "reconnecting"
+          ? "RECONNECTING…"
+          : "OFFLINE";
+  }
+
+  public dispose(): void {
+    this.root.replaceChildren();
+  }
+
+  private required<T extends Element>(selector: string): T {
+    const element = this.root.querySelector<T>(selector);
+    if (element === null) {
+      throw new Error(`HUD element not found: ${selector}`);
+    }
+    return element;
+  }
+}

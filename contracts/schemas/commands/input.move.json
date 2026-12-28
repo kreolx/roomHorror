@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "commands/input.move.json",
+  "title": "input.move command",
+  "allOf": [
+    { "$ref": "../envelope.json" }
+  ],
+  "properties": {
+    "type": { "const": "input.move" },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["forward", "strafe", "look", "sprint", "tick"],
+      "properties": {
+        "forward": { "type": "number" },
+        "strafe": { "type": "number" },
+        "look": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["x", "y"],
+          "properties": {
+            "x": { "type": "number" },
+            "y": { "type": "number" }
+          }
+        },
+        "sprint": { "type": "boolean" },
+        "tick": { "type": "integer" }
+      }
+    }
+  },
+  "required": ["commandId"]
+}

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "events/error.commandRejected.json",
+  "title": "error.commandRejected event",
+  "allOf": [
+    { "$ref": "../envelope.json" }
+  ],
+  "properties": {
+    "type": { "const": "error.commandRejected" },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commandId", "code", "message"],
+      "properties": {
+        "commandId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  },
+  "required": ["matchId", "serverTick", "sequence"]
+}

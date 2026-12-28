@@ -1,0 +1,10 @@
+bin/
+obj/
+node_modules/
+dist/
+.vs/
+.idea/
+*.user
+.env
+.env.*
+before-review-*.tar.gz

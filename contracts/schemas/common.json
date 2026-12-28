@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "common.json",
+  "title": "Room Horror shared protocol types",
+  "$defs": {
+    "Vector3": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "z"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "z": { "type": "number" }
+      }
+    },
+    "Quaternion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "z", "w"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "z": { "type": "number" },
+        "w": { "type": "number" }
+      }
+    },
+    "WorldPosition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sectionId", "localPosition", "localRotation"],
+      "properties": {
+        "sectionId": { "type": "string" },
+        "localPosition": { "$ref": "#/$defs/Vector3" },
+        "localRotation": { "$ref": "#/$defs/Quaternion" }
+      }
+    },
+    "DoorState": {
+      "type": "string",
+      "enum": ["Closed", "Opening", "Open", "Closing", "Blocked"]
+    },
+    "LinkKind": {
+      "type": "string",
+      "enum": ["Fixed", "AnomalousEntry", "CorridorLoop", "Unresolved"]
+    },
+    "SectionType": {
+      "type": "string",
+      "enum": ["Apartment", "Corridor"]
+    }
+  }
+}

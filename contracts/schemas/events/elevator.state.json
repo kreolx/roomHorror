@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "events/elevator.state.json",
+  "title": "elevator.state event",
+  "allOf": [
+    { "$ref": "../envelope.json" }
+  ],
+  "properties": {
+    "type": { "const": "elevator.state" },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["elevatorId", "floor", "state"],
+      "properties": {
+        "elevatorId": { "type": "string" },
+        "floor": { "type": "integer" },
+        "state": {
+          "type": "string",
+          "enum": ["Idle", "Moving"]
+        }
+      }
+    }
+  },
+  "required": ["matchId", "serverTick", "sequence"]
+}

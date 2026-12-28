@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "events/session.state.json",
+  "title": "session.state event",
+  "allOf": [
+    { "$ref": "../envelope.json" }
+  ],
+  "properties": {
+    "type": { "const": "session.state" },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["playerId", "state"],
+      "properties": {
+        "playerId": { "type": "string" },
+        "state": {
+          "type": "string",
+          "enum": ["Waiting", "Loading", "Running", "Finished"]
+        }
+      }
+    }
+  },
+  "required": ["matchId", "serverTick", "sequence"]
+}

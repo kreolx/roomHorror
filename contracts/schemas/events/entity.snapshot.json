@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "events/entity.snapshot.json",
+  "title": "entity.snapshot event",
+  "allOf": [
+    {
+      "$ref": "../envelope.json"
+    }
+  ],
+  "$defs": {
+    "EntitySnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entityId",
+        "position",
+        "revision",
+        "role",
+        "state",
+        "flashlightOn"
+      ],
+      "properties": {
+        "entityId": {
+          "type": "string"
+        },
+        "position": {
+          "$ref": "../common.json#/$defs/WorldPosition"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "Human",
+            "Monster"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "Normal",
+            "Chasing",
+            "Blinded"
+          ]
+        },
+        "flashlightOn": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "properties": {
+    "type": {
+      "const": "entity.snapshot"
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entities"
+      ],
+      "properties": {
+        "entities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EntitySnapshot"
+          }
+        }
+      }
+    }
+  },
+  "required": [
+    "matchId",
+    "serverTick",
+    "sequence"
+  ]
+}

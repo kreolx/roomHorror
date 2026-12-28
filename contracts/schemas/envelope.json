@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "envelope.json",
+  "title": "Room Horror message envelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocolVersion", "type", "payload"],
+  "properties": {
+    "protocolVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "type": {
+      "type": "string",
+      "minLength": 1
+    },
+    "commandId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "clientTick": {
+      "type": "integer"
+    },
+    "matchId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "serverTick": {
+      "type": "integer"
+    },
+    "sequence": {
+      "type": "integer"
+    },
+    "revision": {
+      "type": "integer"
+    },
+    "payload": {
+      "type": "object"
+    }
+  }
+}
