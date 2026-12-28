@@ -2,17 +2,18 @@ using System.Collections.Immutable;
 
 namespace RoomHorror.Api.Economy;
 
-/// <summary>Consumables of both kinds.</summary>
-public readonly record struct Supplies(int Batteries, int Water)
+/// <summary>Consumables of every kind.</summary>
+public readonly record struct Supplies(int Batteries, int Water, int Grenades = 0)
 {
     public static Supplies operator +(Supplies left, Supplies right) =>
-        new(left.Batteries + right.Batteries, left.Water + right.Water);
+        new(left.Batteries + right.Batteries, left.Water + right.Water, left.Grenades + right.Grenades);
 
     public static Supplies operator -(Supplies left, Supplies right) =>
-        new(left.Batteries - right.Batteries, left.Water - right.Water);
+        new(left.Batteries - right.Batteries, left.Water - right.Water, left.Grenades - right.Grenades);
 
     public static Supplies Min(Supplies left, Supplies right) =>
-        new(Math.Min(left.Batteries, right.Batteries), Math.Min(left.Water, right.Water));
+        new(
+            Math.Min(left.Batteries, right.Batteries), Math.Min(left.Water, right.Water), Math.Min(left.Grenades, right.Grenades));
 }
 
 /// <summary>One change of a wallet. The ID is unique per profile, so a repeated operation is recognised.</summary>

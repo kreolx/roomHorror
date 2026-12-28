@@ -82,7 +82,9 @@ export type MatchState = "Waiting" | "Loading" | "Running" | "Finished";
 export type PlayerRole = "Human" | "Monster";
 export type PlayerStatus = "Active" | "Caught" | "Escaped" | "Left";
 export type EntityState = "Normal" | "Chasing" | "Blinded";
-export type SoundKind = "DoorKnock" | "FuseBurned" | "DoorsSlam";
+export type SoundKind = "DoorKnock" | "FuseBurned" | "DoorsSlam" | "StunHit" | "StunMiss" | "PurchaseMade";
+export type GrenadeState = "Thrown" | "Arming" | "Armed" | "Exploded";
+export type SupplyType = "Battery" | "Water" | "Grenade";
 export type CatchChoice = "BecomeMonster" | "ReturnToLobby";
 export type DoorInteractAction = "open" | "close";
 export type ElevatorDirection = "up" | "down";
@@ -128,6 +130,14 @@ export interface ItemPickupPayload {
 
 export interface ItemUsePayload {
   itemId: string;
+}
+
+export interface GrenadeUsePayload {
+  mode: "throw" | "trap";
+}
+
+export interface TraderBuyPayload {
+  itemType: SupplyType;
 }
 
 export interface FlashlightSetEnabledPayload {
@@ -201,10 +211,14 @@ export interface PlayerStatePayload {
   flashlightOn: boolean;
   /** From 0 to 100; at 0 the flashlight switches itself off. */
   flashlightCharge: number;
-  /** Above zero while the light keeps a player who is a monster frozen. */
+  /** Above zero while light or a baton keeps a player who is a monster motionless. */
   blindedSeconds: number;
-  /** Above zero while such a player ignores light but cannot catch. */
+  /** Above zero while such a player is scared by a flashbang and cannot catch. */
   frightenedSeconds: number;
+  /** Above zero while a flashbang blinds and deafens the player. */
+  flashedSeconds: number;
+  /** Integer; strikes left in the stun baton. */
+  stunCharges: number;
   /** Integer; humans who are still playing or choosing after a catch. */
   humansRemaining: number;
 }
@@ -230,6 +244,23 @@ export interface CrateStatePayload {
 export interface CrateResultPayload {
   crateId: string;
   itemType: string | null;
+}
+
+export interface GrenadeStatePayload {
+  grenadeId: string;
+  sectionId: string;
+  /** Where it left the hand. */
+  origin: Vector3;
+  localPosition: Vector3;
+  state: GrenadeState;
+}
+
+export interface TraderStatePayload {
+  sectionId: string;
+  localPosition: Vector3;
+  offers: { itemType: SupplyType; price: number }[];
+  /** Null for a player without a wallet. */
+  coins: number | null;
 }
 
 export interface WorldSoundPayload {
@@ -307,6 +338,9 @@ export interface CommandPayloadMap {
   "crate.open": CrateOpenPayload;
   "item.pickup": ItemPickupPayload;
   "item.use": ItemUsePayload;
+  "stun.strike": EmptyPayload;
+  "grenade.use": GrenadeUsePayload;
+  "trader.buy": TraderBuyPayload;
   "flashlight.setEnabled": FlashlightSetEnabledPayload;
   "catch.choice": CatchChoicePayload;
   "exit.use": EmptyPayload;
@@ -323,6 +357,8 @@ export interface EventPayloadMap {
   "player.state": PlayerStatePayload;
   "crate.state": CrateStatePayload;
   "crate.result": CrateResultPayload;
+  "grenade.state": GrenadeStatePayload;
+  "trader.state": TraderStatePayload;
   "world.sound": WorldSoundPayload;
   "item.state": ItemStatePayload;
   "door.state": DoorStatePayload;

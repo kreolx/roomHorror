@@ -10,6 +10,7 @@ import { hash } from "./InteriorKit";
 import type { SectionView } from "./types";
 
 export const EXIT_CORRIDOR_TEMPLATE = "corridor-exit-graybox";
+const TRADER_CORRIDOR_TEMPLATE = "corridor-trader-graybox";
 
 /** Builds section views from server templates and door transforms. No gameplay links are inferred here. */
 export class SectionFactory {
@@ -24,7 +25,7 @@ export class SectionFactory {
     const isCorridor = payload.sectionType === "Corridor";
     const floor = parseFloor(sectionId);
     const parts: { lamps: PointLight[]; geometries: BufferGeometry[]; elevatorDoors?: ElevatorDoors } = isCorridor
-      ? this.corridor.build(group, sectionId, floor, templateId === EXIT_CORRIDOR_TEMPLATE)
+      ? this.corridor.build(group, sectionId, floor, templateId === EXIT_CORRIDOR_TEMPLATE, templateId === TRADER_CORRIDOR_TEMPLATE)
       : this.apartment.build(group, sectionId);
 
     const doors = doorEndpoints.map((endpoint, index) => new DoorView(endpoint, sectionId, isCorridor

@@ -14,7 +14,10 @@ public enum CrateLoot
     Battery,
 
     /// <summary>A bottle of water, which restores stamina.</summary>
-    Water
+    Water,
+
+    /// <summary>A flashbang.</summary>
+    Grenade
 }
 
 /// <summary>A cardboard box which can be searched once.</summary>
@@ -97,6 +100,7 @@ public sealed class CrateService(WorldGraph world, GameBalanceConfig config)
         float roll = random.NextSingle();
         return roll < config.CrateBatteryChance ? CrateLoot.Battery
             : roll < config.CrateBatteryChance + config.CrateWaterChance ? CrateLoot.Water
+            : roll < config.CrateBatteryChance + config.CrateWaterChance + config.CrateGrenadeChance ? CrateLoot.Grenade
             : CrateLoot.Nothing;
     }
 

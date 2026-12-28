@@ -24,28 +24,31 @@ public readonly record struct HumanPresence(
 }
 
 /// <summary>
-/// Catching rules and the effect of light, identical for AI monsters and players who play as monsters. A monster freezes
-/// for as long as it is lit. Too much light frightens it: it can move again and ignores light, but catches nobody for
-/// a while. So nobody can be held in the light forever.
+/// Catching rules and everything that stops a monster, identical for AI monsters and players who play as monsters.
+/// Light holds a monster for a moment, then its eyes get used to it. A stun baton paralyses it for a fixed time. Only a
+/// flashbang puts it to flight: a scared monster catches nobody for a while.
 /// </summary>
 public sealed class MonsterCondition(GameBalanceConfig config)
 {
     private float _exposure;
     private float _cooldown;
     private float _windup;
-    private float _fear;
+    private float _lightFreeze;
+    private float _lightTotal;
+    private float _lightImmunity;
+    private float _stun;
     private string? _windupTargetId;
 
-    /// <summary>Gets how long the monster stays frozen after the light has left it, in seconds.</summary>
-    public float BlindRemaining { get; private set; }
+    /// <summary>Gets how long the monster stays motionless at least, in seconds.</summary>
+    public float BlindRemaining => MathF.Max(_lightFreeze, _stun);
 
-    /// <summary>Gets a value indicating whether the light has frozen the monster: it cannot move, act and catch.</summary>
+    /// <summary>Gets a value indicating whether light or a baton has stopped the monster: it cannot move, act and catch.</summary>
     public bool IsBlinded => BlindRemaining > 0f;
 
-    /// <summary>Gets how long the monster still fears the light, in seconds.</summary>
+    /// <summary>Gets how long the monster is still scared, in seconds.</summary>
     public float FrightRemaining { get; private set; }
 
-    /// <summary>Gets a value indicating whether the monster is afraid: it ignores light and catches nobody.</summary>
+    /// <summary>Gets a value indicating whether the monster is scared: it ignores light and catches nobody.</summary>
     public bool IsFrightened => FrightRemaining > 0f;
 
     /// <summary>Gets a value indicating whether the monster is recovering after a catch.</summary>
@@ -54,12 +57,26 @@ public sealed class MonsterCondition(GameBalanceConfig config)
     /// <summary>Prevents catching for the configured cooldown.</summary>
     public void StartCooldown() => _cooldown = config.CatchCooldownSeconds;
 
+    /// <summary>Paralyses the monster with a stun baton.</summary>
+    public void Stun() => _stun = config.StunSeconds;
+
+    /// <summary>Scares the monster with a flashbang, which also ends a paralysis: it has to run.</summary>
+    public void Scare()
+    {
+        _stun = 0f;
+        _lightFreeze = 0f;
+        _lightTotal = 0f;
+        FrightRemaining = config.FrightSeconds;
+    }
+
     /// <summary>Advances the timers and decides whether someone is caught during this step.</summary>
     /// <returns>The identifier of the caught human, or <see langword="null"/>.</returns>
     public string? Update(
         float deltaSeconds, string sectionId, Vector3 position, float yaw, IReadOnlyList<HumanPresence> humans)
     {
         _cooldown = MathF.Max(0f, _cooldown - deltaSeconds);
+        _stun = MathF.Max(0f, _stun - deltaSeconds);
+        FrightRemaining = MathF.Max(0f, FrightRemaining - deltaSeconds);
         UpdateFreeze(deltaSeconds, humans.Any(human => human.IsInSameSpace(sectionId, position) &&
             IsLit(human, position, config.FreezeRange, config.FreezeHalfAngleDegrees)));
 
@@ -78,37 +95,29 @@ public sealed class MonsterCondition(GameBalanceConfig config)
 
     private void UpdateFreeze(float deltaSeconds, bool isLit)
     {
-        FrightRemaining = MathF.Max(0f, FrightRemaining - deltaSeconds);
-        if (IsFrightened)
-        {
-            return; // Light must not stop it from getting away.
-        }
-
-        if (isLit)
-        {
-            _exposure += deltaSeconds;
-            _fear += deltaSeconds;
-            if (_exposure >= config.FreezeExposureSeconds)
-            {
-                BlindRemaining = config.FreezeLingerSeconds;
-            }
-        }
-        else
+        _lightImmunity = MathF.Max(0f, _lightImmunity - deltaSeconds);
+        if (IsFrightened || _lightImmunity > 0f)
         {
             _exposure = 0f;
-            BlindRemaining = MathF.Max(0f, BlindRemaining - deltaSeconds);
-            if (!IsBlinded)
-            {
-                _fear = 0f;
-            }
+            _lightFreeze = 0f;
+            return;
         }
 
-        if (_fear >= config.FrightExposureSeconds)
+        _lightFreeze = MathF.Max(0f, _lightFreeze - deltaSeconds);
+        _exposure = isLit ? _exposure + deltaSeconds : 0f;
+        if (_exposure >= config.FreezeExposureSeconds)
         {
-            _fear = 0f;
+            _lightFreeze = config.FreezeLingerSeconds;
+        }
+
+        // The whole time counts, so switching the light on and off does not hold a monster any longer.
+        _lightTotal = _lightFreeze > 0f ? _lightTotal + deltaSeconds : 0f;
+        if (_lightTotal >= config.FreezeLimitSeconds)
+        {
+            _lightTotal = 0f;
             _exposure = 0f;
-            BlindRemaining = 0f;
-            FrightRemaining = config.FrightSeconds;
+            _lightFreeze = 0f;
+            _lightImmunity = config.LightImmunitySeconds;
         }
     }
 

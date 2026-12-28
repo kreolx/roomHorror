@@ -66,6 +66,20 @@ export class RemoteCharacters {
     }
   }
 
+  /** Animates a strike of the human who stands where its sound comes from. */
+  public strikeAt(sectionId: string, { x, z }: { x: number; z: number }): void {
+    let nearest: HumanBody | null = null;
+    let nearestDistance = 0.8;
+    for (const { body, root, sectionId: own } of this.characters.values()) {
+      const distance = Math.hypot(root.position.x - x, root.position.z - z);
+      if (body instanceof HumanBody && own === sectionId && distance < nearestDistance) {
+        nearest = body;
+        nearestDistance = distance;
+      }
+    }
+    nearest?.strike();
+  }
+
   /** Draws one body of each kind while the page loads, because building their shaders later freezes the game. */
   public warmUp(draw: () => void): void {
     const human = new HumanBody("warm-up");

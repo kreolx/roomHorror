@@ -35,6 +35,8 @@ interface MonsterVoice {
 type Point = Readonly<{ x: number; z: number }>;
 
 const HEARTBEAT_DISTANCE = 11;
+const CLEAR_HEARING = 20000;
+const DEAF_HEARING = 260;
 /** Between walking (3 m/s) and running (5 m/s). */
 const RUN_SPEED_THRESHOLD = 4;
 const WALK_STRIDE = 1.35;
@@ -50,6 +52,8 @@ export class AudioManager {
   private readonly voices = new Map<string, MonsterVoice>();
   private context: AudioContext | null = null;
   private master: GainNode | null = null;
+  /** Everything but the ringing in the ears goes through it, so an explosion can muffle the world. */
+  private hearing: BiquadFilterNode | null = null;
   private noise: AudioBuffer | null = null;
   private nextHeartbeat = 0;
   private nextAmbient = 0;
@@ -192,6 +196,66 @@ export class AudioManager {
       this.burst(now + delay, { frequency: 170, duration: 0.35, volume });
       this.burst(now + delay, { frequency: 900, duration: 0.05, volume: volume * 0.4 });
       delay += 0.1 + Math.random() * 0.22;
+    }
+  }
+
+  /** A dry crackle; a hit also hums through the body of the victim. */
+  public stunBaton(point: Point, isHit: boolean): void {
+    const now = this.context?.currentTime ?? 0;
+    for (let spark = 0; spark < (isHit ? 9 : 3); spark += 1) {
+      this.burst(now + 0.1 + spark * 0.045, { frequency: 3600 + Math.random() * 2500, resonance: 2, duration: 0.03, volume: 3, point });
+    }
+    if (isHit) {
+      this.tone(now + 0.1, { type: "square", from: 118, to: 96, duration: 0.55, volume: 0.35, point, wobble: 50 });
+      this.tone(now + 0.15, { type: "sawtooth", from: 620, to: 140, duration: 0.8, volume: 0.35, point, wobble: 41 });
+    }
+  }
+
+  /** The bang itself; whoever stands near it is also deafened. */
+  public explosion(point: Point): void {
+    const now = this.context?.currentTime ?? 0;
+    this.burst(now, { frequency: 9000, duration: 0.12, volume: 4.5, point });
+    this.burst(now, { frequency: 420, duration: 0.8, volume: 4.5, point });
+    this.tone(now, { type: "sine", from: 130, to: 32, duration: 0.6, volume: 1.8, point });
+  }
+
+  /** Ringing ears: the world sounds dull and comes back slowly. */
+  public deafen(seconds: number): void {
+    if (this.context === null || this.hearing === null || this.master === null || this.noise === null) {
+      return;
+    }
+    const now = this.context.currentTime;
+    const { frequency } = this.hearing;
+    frequency.cancelScheduledValues(now);
+    frequency.setValueAtTime(DEAF_HEARING, now + 0.25);
+    frequency.setValueAtTime(DEAF_HEARING, now + seconds * 0.6);
+    frequency.exponentialRampToValueAtTime(CLEAR_HEARING, now + seconds);
+
+    const ringing = this.context.createGain();
+    ringing.gain.setValueAtTime(0.0001, now);
+    ringing.gain.exponentialRampToValueAtTime(0.16, now + 0.08);
+    ringing.gain.setValueAtTime(0.055, now + seconds * 0.5);
+    ringing.gain.linearRampToValueAtTime(0, now + seconds);
+    ringing.connect(this.context.destination);
+    for (const pitch of [3150, 3190, 4720]) {
+      const tone = this.context.createOscillator();
+      tone.frequency.value = pitch;
+      tone.connect(ringing);
+      tone.start(now);
+      tone.stop(now + seconds);
+    }
+    const hiss = this.context.createBufferSource();
+    hiss.buffer = this.noise;
+    hiss.loop = true;
+    hiss.connect(ringing);
+    hiss.start(now);
+    hiss.stop(now + seconds);
+  }
+
+  public purchase(point: Point): void {
+    const now = this.context?.currentTime ?? 0;
+    for (const [delay, pitch] of [[0, 2700], [0.07, 3300], [0.16, 2500]] as const) {
+      this.tone(now + delay, { type: "triangle", from: pitch, to: pitch * 0.97, duration: 0.2, volume: 0.35, point });
     }
   }
 
@@ -399,7 +463,10 @@ export class AudioManager {
       this.master = context.createGain();
       this.master.gain.value = 0.7;
       const limiter = context.createDynamicsCompressor();
-      this.master.connect(limiter).connect(context.destination);
+      this.hearing = context.createBiquadFilter();
+      this.hearing.type = "lowpass";
+      this.hearing.frequency.value = CLEAR_HEARING;
+      this.master.connect(this.hearing).connect(limiter).connect(context.destination);
       this.noise = context.createBuffer(1, context.sampleRate * 2, context.sampleRate);
       const samples = this.noise.getChannelData(0);
       for (let index = 0; index < samples.length; index += 1) {

@@ -8,7 +8,9 @@ export type MatchState = "Waiting" | "Loading" | "Running" | "Finished";
 export type PlayerRole = "Human" | "Monster";
 export type PlayerStatus = "Active" | "Caught" | "Escaped" | "Left";
 export type EntityState = "Normal" | "Chasing" | "Blinded";
-export type SoundKind = "DoorKnock" | "FuseBurned" | "DoorsSlam";
+export type SoundKind = "DoorKnock" | "FuseBurned" | "DoorsSlam" | "StunHit" | "StunMiss" | "PurchaseMade";
+export type GrenadeState = "Thrown" | "Arming" | "Armed" | "Exploded";
+export type SupplyType = "Battery" | "Water" | "Grenade";
 export type CatchChoice = "BecomeMonster" | "ReturnToLobby";
 export type ElevatorDirection = "up" | "down";
 

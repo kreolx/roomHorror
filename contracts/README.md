@@ -161,7 +161,8 @@ These are used by payload schemas or the reference payload table:
 - `PlayerRole = "Human" | "Monster"`.
 - `PlayerStatus = "Active" | "Caught" | "Escaped" | "Left"`.
 - `EntityState = "Normal" | "Chasing" | "Blinded"`.
-- `SoundKind = "DoorKnock" | "FuseBurned" | "DoorsSlam"`.
+- `SoundKind = "DoorKnock" | "FuseBurned" | "DoorsSlam" | "StunHit" | "StunMiss" | "PurchaseMade"`.
+- `GrenadeState = "Thrown" | "Arming" | "Armed" | "Exploded"`.
 - `CatchChoice = "BecomeMonster" | "ReturnToLobby"`.
 
 ## 5. Client -> Server commands
@@ -176,7 +177,10 @@ Every command uses `protocolVersion: 1`, its exact `type`, a unique `commandId`,
 | `elevator.request` | `{ direction: "up" \| "down" }` | `commands/elevator.request.json` | Request a ride of one floor. With humans inside, someone in the cabin must carry a fuse; otherwise the code is `FUSE_REQUIRED`. During a ride the code is `ELEVATOR_BUSY`. |
 | `crate.open` | `{ crateId: string }` | — | Search a box within reach. It can be done once; with no room for the find the code is `INVENTORY_FULL` and the box stays closed. |
 | `item.pickup` | `{ itemId: string }` | — | Request pickup of a world item. |
-| `item.use` | `{ itemId: string }` | — | Use an owned item: `Battery` charges the flashlight, `Water` restores stamina. The code is `ITEM_NOT_NEEDED` when it would have no effect. |
+| `item.use` | `{ itemId: string }` | — | Use an owned item: `Battery` charges the flashlight, `Baton` loads a battery into the stun baton instead, `Water` restores stamina. The code is `ITEM_NOT_NEEDED` when it would have no effect. |
+| `stun.strike` | `{}` | — | Strike the nearest monster in front of the player with the stun baton. A hit uses one charge, a miss is free; an empty baton answers `BATON_EMPTY`. |
+| `grenade.use` | `{ mode: "throw" \| "trap" }` | — | Throw a flashbang along the view or set it on the floor as a trap. |
+| `trader.buy` | `{ itemType: "Battery" \| "Water" \| "Grenade" }` | — | Buy from the trader within reach. Codes: `TRADER_OUT_OF_RANGE`, `NO_WALLET`, `INVENTORY_FULL`, `PURCHASE_REFUSED`. |
 | `flashlight.setEnabled` | `{ enabled: boolean }` | — | Request flashlight on/off state. An empty flashlight answers `FLASHLIGHT_EMPTY`. |
 | `catch.choice` | `{ choice: CatchChoice }` | — | Resolve `CaughtChoice` once: become a monster or return to lobby. |
 | `exit.use` | `{}` | — | Leave the building through the street exit of floor one. |
@@ -196,13 +200,15 @@ Every event uses `protocolVersion: 1`, its exact `type`, `matchId`, `serverTick`
 | `world.sectionPrepare` | `{ sectionId: string, sectionType: SectionType, templateId: string, doorEndpoints: DoorEndpointInfo[] }` | `events/world.sectionPrepare.json` | Tell the client to instantiate/prepare a section before use. |
 | `world.teleport` | `{ playerId: string, position: WorldPosition, teleportRevision: integer }` | `events/world.teleport.json` | Apply an authoritative section/local-transform transition. |
 | `entity.snapshot` | `{ entities: EntitySnapshot[] }` | `events/entity.snapshot.json` | Supply transforms and revisions of the **other** players and AI monsters in the recipient's section and in sections behind doors that are not closed. An entity missing from the list is not visible. |
-| `player.state` | `{ playerId: string, lastInputTick: integer, position: WorldPosition, teleportRevision: integer, stamina: number, sprintExhausted: boolean, status: PlayerStatus, flashlightOn: boolean, flashlightCharge: number, blindedSeconds: number, frightenedSeconds: number, humansRemaining: integer }` | `events/player.state.json` | Acknowledge the recipient's own inputs up to `lastInputTick` with the state they produced. |
+| `player.state` | `{ playerId: string, lastInputTick: integer, position: WorldPosition, teleportRevision: integer, stamina: number, sprintExhausted: boolean, status: PlayerStatus, flashlightOn: boolean, flashlightCharge: number, blindedSeconds: number, frightenedSeconds: number, flashedSeconds: number, stunCharges: integer, humansRemaining: integer }` | `events/player.state.json` | Acknowledge the recipient's own inputs up to `lastInputTick` with the state they produced. |
 | `door.state` | `{ endpointId: string, state: DoorState, revision: integer, linkId: string \| null }` | `events/door.state.json` | Publish door animation state and current link atomically. |
 | `elevator.state` | `{ elevatorId: string, floor: integer, state: ElevatorState, direction: "up" \| "down" \| null }` | `events/elevator.state.json` | Publish the state of one stop. `Moving` means closed doors there for the whole ride (4.4 s), `Idle` means open ones; `direction` is set only while moving. Occupants are teleported in the middle of the ride. |
 | `world.sound` | `{ sound: SoundKind, sectionId: string, localPosition: Vector3 }` | `events/world.sound.json` | A sound without a visible source in the recipient's section, such as a monster knocking from behind a closed door. |
 | `item.state` | `{ itemId: string, itemType: string, sectionId: string, localPosition: Vector3, available: boolean }` | `events/item.state.json` | An item lying in a section; `available: false` means that it has been taken. The only item type so far is `Fuse`. |
 | `crate.state` | `{ crateId: string, sectionId: string, localPosition: Vector3, opened: boolean }` | — | A box standing in a section; `opened: true` means that it has been searched. Its content is never sent before that. |
 | `crate.result` | `{ crateId: string, itemType: string \| null }` | — | What the recipient has found in a box; `null` when it was empty. |
+| `grenade.state` | `{ grenadeId: string, sectionId: string, origin: Vector3, localPosition: Vector3, state: GrenadeState }` | — | A flashbang; it is thrown from `origin` and lies at `localPosition`. `Exploded` removes it and goes to every player of the match. |
+| `trader.state` | `{ sectionId: string, localPosition: Vector3, offers: { itemType: string, price: integer }[], coins: integer \| null }` | — | The trader of a corridor and the wallet of the recipient, after every purchase and together with the section. |
 | `inventory.changed` | `{ playerId: string, revision: integer, items: InventoryItem[] }` | — | Replace the published inventory view at a new player-inventory revision. |
 | `player.caught` | `{ playerId: string, caughtById: string \| null }` | — | Enter `CaughtChoice`; `caughtById` is null if no attacker ID is available. |
 | `player.roleChanged` | `{ playerId: string, role: PlayerRole }` | — | Publish an authoritative human/monster role. |

@@ -22,7 +22,7 @@ public enum MonsterState
     /// <summary>Looking around where a human was lost.</summary>
     Search,
 
-    /// <summary>Frozen by a flashlight: unable to move, see and catch.</summary>
+    /// <summary>Stopped by a flashlight or a baton: unable to move, see and catch.</summary>
     Blinded
 }
 

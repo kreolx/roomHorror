@@ -3,6 +3,7 @@
 // Usage: node tests/shop.mjs [serverOrigin]
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Player, origin, until } from "./player.mjs";
 
 class Browser {
@@ -45,7 +46,7 @@ assert.deepEqual([bought.coins, bought.batteries, bought.water], [start.coins - 
 assert.equal((await human.call("POST", "/api/shop/purchases", { operationId: randomUUID(), itemType: "Fuse" })).status, 409);
 console.log("ok  a repeated purchase is paid once");
 
-const room = (await human.call("POST", "/api/rooms", { role: "Human", startFloor: 3 })).body;
+const room = (await human.call("POST", "/api/rooms", { role: "Human", startFloor: 5 })).body;
 const prey = await new Player().connect(room);
 const monster = await new Player().connect((await hunter.call("POST", `/api/rooms/${room.roomCode}/join`, { role: "Monster" })).body);
 const names = (await human.call("GET", `/api/rooms/${room.roomCode}`)).body.players.map((player) => player.name);
@@ -55,10 +56,27 @@ monster.send("player.ready", { ready: true });
 await until("the purchases are in the bag", () => prey.state && monster.state && prey.inventory.length === 2);
 assert.equal((await human.call("POST", "/api/profile")).body.batteries, 0);
 
-for (let i = 0; i < 400 && prey.caught === null; i += 1) {
+let wasScared = false;
+// --- the trader on the fifth floor: a flashbang for the coins that are left, set as a trap
+const wallet = (await human.call("POST", "/api/profile")).body.coins;
+assert.equal(prey.trader.coins, wallet);
+await prey.walkTo(0, -15.5, { sprint: true });
+await sleep(200);
+prey.send("trader.buy", { itemType: "Grenade" });
+await until("the trader sells a flashbang", () => prey.trader.coins === wallet - price("Grenade") && prey.inventory.length === 3);
+await prey.step(0, { yaw: Math.PI });
+prey.send("grenade.use", { mode: "trap" });
+await prey.walkTo(0, -16.5);
+await until("the trap is armed", () => [...prey.grenades.values()][0]?.state === "Armed");
+
+for (let i = 0; i < 700 && prey.caught === null; i += 1) {
   const dz = prey.state.move.z - monster.state.move.z;
+  wasScared ||= monster.condition.frightenedSeconds > 0 && monster.condition.flashedSeconds > 0;
   await monster.step(Math.abs(dz) > 0.8 ? 1 : 0, { yaw: dz < 0 ? 0 : Math.PI });
 }
+const [trap] = prey.grenades.values();
+assert.equal(trap.state, "Exploded");
+assert.ok(wasScared, "the flashbang must scare the monster");
 await until("the monster player catches the human", () => prey.caught !== null);
 prey.send("catch.choice", { choice: "ReturnToLobby" });
 await until("the match ends", () => monster.finished !== null);

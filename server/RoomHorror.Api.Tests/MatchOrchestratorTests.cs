@@ -18,7 +18,7 @@ public sealed class MatchOrchestratorTests : IDisposable
 
     private readonly LobbyManager _lobby = new();
     private readonly EnvelopeSerializer _serializer = new();
-    private readonly RoomJoinResponse _owner;
+    private RoomJoinResponse _owner;
     private MatchOrchestrator _match;
     private readonly Dictionary<FakeConnection, long> _inputTicks = new();
 
@@ -457,29 +457,106 @@ public sealed class MatchOrchestratorTests : IDisposable
     }
 
     [Fact]
-    public void LightFreezesAPlayerMonsterUntilItIsFrightened()
+    public void LightHoldsAPlayerMonsterForAMomentAndTheBatonLonger()
     {
         (FakeConnection human, FakeConnection monster) = StartHumanAndMonster();
-        WalkToZ(human, (float)PositionOf(monster).GetProperty("z").GetDouble() - 6f);
+        WalkToZ(human, (float)ZOf(monster) - 4f);
         FaceYaw(human, Math.PI);
         Send(human, "flashlight.setEnabled", new { enabled = true });
-        for (int tick = 0; tick < 6; tick++)
-        {
-            _match.AdvanceTick();
-        }
+        Wait(12);
 
-        double frozenAt = PositionOf(monster).GetProperty("z").GetDouble();
+        double frozenAt = ZOf(monster);
         Walk(monster, 20);
-        Assert.Equal(frozenAt, PositionOf(monster).GetProperty("z").GetDouble());
-        Assert.True(monster.Last("player.state").GetProperty("blindedSeconds").GetSingle() > 0f);
+        Assert.Equal(frozenAt, ZOf(monster));
         Send(monster, "elevator.request", new { direction = "down" });
         Assert.Equal("FROZEN", LastRejection(monster));
 
-        // Nobody is held forever: after three seconds of light it gets away, but it cannot catch.
-        Walk(monster, 80);
-        Assert.NotEqual(frozenAt, PositionOf(monster).GetProperty("z").GetDouble());
-        Assert.True(monster.Last("player.state").GetProperty("frightenedSeconds").GetSingle() > 0f);
+        // Its eyes get used to the light, so it comes closer; now only the baton helps.
+        Send(human, "stun.strike", new { });
+        Assert.Equal("StunMiss", human.Last("world.sound").GetProperty("sound").GetString());
+        Assert.Equal(2, Charges(human));
+        for (int step = 0; step < 100 && ZOf(monster) - ZOf(human) > 1.6; step++)
+        {
+            Walk(monster, 1);
+        }
+
+        Send(human, "stun.strike", new { });
+        Assert.Equal("StunHit", monster.Last("world.sound").GetProperty("sound").GetString());
+        Assert.Equal(1, Charges(human));
+        frozenAt = ZOf(monster);
+        Walk(monster, 60);
+        Assert.Equal(frozenAt, ZOf(monster), 0.16);
         Assert.Empty(human.All("player.caught"));
+
+        Send(human, "stun.strike", new { });
+        Wait(30);
+        Assert.Equal(0, Charges(human));
+        Send(human, "stun.strike", new { });
+        Assert.Equal("BATON_EMPTY", LastRejection(human));
+        Send(monster, "stun.strike", new { });
+        Assert.Equal("ROLE_NOT_ALLOWED", LastRejection(monster));
+    }
+
+    [Fact]
+    public void FlashbangBlindsEverybodyAndScaresTheMonster()
+    {
+        (string profileId, ProfileStore profiles) = UseProfile(new EconomyConfig { StartingCoins = 1000 }, startFloor: 5);
+        profiles.Buy(profileId, "one", "Grenade");
+        profiles.Buy(profileId, "two", "Grenade");
+        FakeConnection human = Connect(_owner);
+        FakeConnection monster = Connect(_lobby.JoinRoom(_owner.RoomCode, new JoinRoomRequest { Role = PlayerRole.Monster }));
+        Ready(human);
+        Ready(monster);
+        Assert.Equal(2, Quantity(human, "Grenade"));
+
+        WalkToZ(human, (float)ZOf(monster) - 7f);
+        FaceYaw(human, Math.PI);
+        Send(human, "grenade.use", new { mode = "throw" });
+        Assert.Equal("Thrown", monster.Last("grenade.state").GetProperty("state").GetString());
+        Wait(30);
+        Assert.Equal("Exploded", monster.Last("grenade.state").GetProperty("state").GetString());
+        Assert.True(Seconds(monster, "flashedSeconds") > 4f);
+        Assert.True(Seconds(monster, "frightenedSeconds") > 8f);
+        Assert.Equal(0f, Seconds(human, "flashedSeconds"));
+
+        // A trap does not spare its owner.
+        FaceYaw(human, 0);
+        Send(human, "grenade.use", new { mode = "trap" });
+        Walk(human, 50);
+        Wait(20);
+        Assert.Equal("Armed", human.Last("grenade.state").GetProperty("state").GetString());
+        WalkToZ(human, (float)human.Last("grenade.state").GetProperty("localPosition").GetProperty("z").GetDouble());
+        Wait(2);
+        Assert.Equal("Exploded", human.Last("grenade.state").GetProperty("state").GetString());
+        Assert.True(Seconds(human, "flashedSeconds") > 4f);
+        Send(human, "grenade.use", new { mode = "trap" });
+        Assert.Equal("ITEM_NOT_OWNED", LastRejection(human));
+    }
+
+    [Fact]
+    public void TraderSellsForCoinsWithinReach()
+    {
+        (string profileId, ProfileStore profiles) = UseProfile(new EconomyConfig { StartingCoins = 70 }, startFloor: 5);
+        FakeConnection player = Connect(_owner);
+        Ready(player);
+        Assert.Equal(70, player.Last("trader.state").GetProperty("coins").GetInt32());
+        Send(player, "trader.buy", new { itemType = "Battery" });
+        Assert.Equal("TRADER_OUT_OF_RANGE", LastRejection(player));
+
+        WalkToZ(player, -15.5f);
+        var purchase = Command("trader.buy", new { itemType = "Battery" });
+        _match.ProcessCommand(player, purchase);
+        _match.ProcessCommand(player, purchase);
+        Assert.Equal((1, 40), (Quantity(player, "Battery"), profiles.Find(profileId)!.Coins));
+        Assert.Equal(40, player.Last("trader.state").GetProperty("coins").GetInt32());
+
+        Send(player, "item.use", new { itemId = "Baton" });
+        Assert.Equal((0, 3), (Quantity(player, "Battery"), Charges(player)));
+        Send(player, "trader.buy", new { itemType = "Grenade" });
+        Assert.Equal("PURCHASE_REFUSED", LastRejection(player));
+        Send(player, "trader.buy", new { itemType = "Fuse" });
+        Assert.Equal("PURCHASE_REFUSED", LastRejection(player));
+        Assert.Equal(40, profiles.Find(profileId)!.Coins);
     }
 
     [Fact]
@@ -661,6 +738,34 @@ public sealed class MatchOrchestratorTests : IDisposable
 
         Assert.Fail($"The player is stuck at {PositionOf(player)}.");
     }
+
+    /// <summary>Replaces the match with one where the owner has a wallet.</summary>
+    private (string ProfileId, ProfileStore Profiles) UseProfile(EconomyConfig economy, int startFloor)
+    {
+        var profiles = new ProfileStore(null, economy);
+        string profileId = profiles.Create().Profile.Id;
+        _owner = _lobby.CreateRoom(new CreateRoomRequest { StartFloor = startFloor }, new PlayerIdentity(profileId, "Anna"));
+        _match.Dispose();
+        _match = new MatchOrchestrator(
+            _lobby.GetRequiredRoom(_owner.RoomCode), _lobby, _serializer, NullLogger<MatchOrchestrator>.Instance,
+            CrateBalance, runTickLoop: false, profiles);
+        return (profileId, profiles);
+    }
+
+    private void Wait(int ticks)
+    {
+        for (int tick = 0; tick < ticks; tick++)
+        {
+            _match.AdvanceTick();
+        }
+    }
+
+    private static double ZOf(FakeConnection player) => PositionOf(player).GetProperty("z").GetDouble();
+
+    private static int Charges(FakeConnection player) => player.Last("player.state").GetProperty("stunCharges").GetInt32();
+
+    private static float Seconds(FakeConnection player, string timer) =>
+        player.Last("player.state").GetProperty(timer).GetSingle();
 
     private void AwaitArrival()
     {

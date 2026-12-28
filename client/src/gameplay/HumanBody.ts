@@ -28,6 +28,7 @@ const UPPER_ARM = 0.29;
 const FOREARM = 0.27;
 const BEAM_LENGTH = 3.6;
 const RUNNING_SPEED = 4;
+const STRIKE_SECONDS = 0.4;
 /** Radians of the walking cycle per metre. */
 const STRIDE = 3.6;
 
@@ -60,7 +61,7 @@ const HATS = ["ushanka", "cap", "beanie", "none"] as const;
 /** Somebody from the next flat: a low-poly person in 1970s clothes. Faces -Z, like the camera. */
 export class HumanBody {
   public readonly root = new Group();
-  private readonly geometries: BufferGeometry[] = [];
+  public readonly geometries: BufferGeometry[] = [];
   private readonly body = new Group();
   private readonly torso = new Group();
   private readonly head = new Group();
@@ -74,6 +75,7 @@ export class HumanBody {
   private time = Math.random() * 10;
   private fall = 0;
   private isCaught = false;
+  private strikeRemaining = 0;
 
   /** The same person always wears the same clothes. */
   public constructor(personId: string) {
@@ -113,7 +115,9 @@ export class HumanBody {
         ["box", coat.trim, [0.118, 0.04, 0.128], [0, -FOREARM + 0.02, 0]],
         ["box", skin, [0.08, 0.1, 0.09], [0, -FOREARM - 0.045, 0]],
         // The right hand holds the flashlight along the forearm.
-        ...(side === 1 ? [["tube", 0x5c605c, [0.045, 0.2, 0.045], [0, -FOREARM - 0.1, -0.04]]] satisfies Part[] : []),
+        ...(side === 1 ? [["tube", 0x5c605c, [0.045, 0.2, 0.045], [0, -FOREARM - 0.1, -0.04]]] satisfies Part[]
+          // The left one holds the stun baton.
+          : [["tube", 0x1c1c1f, [0.04, 0.4, 0.04], [0, -FOREARM - 0.2, -0.04]], ["box", 0x9a9c98, [0.034, 0.03, 0.01], [0, -FOREARM - 0.41, -0.04]]] satisfies Part[]),
       ]);
       this.shoulders.push(shoulder);
       this.elbows.push(elbow);
@@ -129,6 +133,11 @@ export class HumanBody {
     this.light.visible = isOn;
   }
 
+  /** Swings the stun baton. */
+  public strike(): void {
+    this.strikeRemaining = STRIKE_SECONDS;
+  }
+
   /** A caught person falls and stays down until choosing what comes next. */
   public setCaught(): void {
     this.isCaught = true;
@@ -137,6 +146,7 @@ export class HumanBody {
   public update(deltaSeconds: number, speed: number, pitch: number): void {
     const settle = 1 - Math.exp(-deltaSeconds * 10);
     this.time += deltaSeconds;
+    this.strikeRemaining = Math.max(0, this.strikeRemaining - deltaSeconds);
     this.stride += speed * deltaSeconds * STRIDE;
     this.gait += (Math.min(0.72, speed * 0.19) - this.gait) * settle;
     this.fall += (Number(this.isCaught) - this.fall) * (1 - Math.exp(-deltaSeconds * 5));
@@ -167,11 +177,12 @@ export class HumanBody {
       }
       const isAiming = index === 1 && this.light.visible && !this.isCaught;
       const swing = Math.sin(this.stride + (index === 0 ? Math.PI : 0)) * this.gait * 0.8;
-      const shoulderTarget = isAiming ? 0.35 + pitch * 0.4 : swing;
+      const isStriking = index === 0 && this.strikeRemaining > 0;
+      const shoulderTarget = isStriking ? 1.5 : isAiming ? 0.35 + pitch * 0.4 : swing;
       // Whatever the shoulder and the torso do, the flashlight points where the person looks.
       const elbowTarget = isAiming
         ? Math.PI / 2 + pitch - shoulderTarget - this.torso.rotation.x
-        : 0.15 + this.gait * (isRunning ? 1.6 : 0.5);
+        : isStriking ? 0.1 : 0.15 + this.gait * (isRunning ? 1.6 : 0.5);
       shoulder.rotation.x += (shoulderTarget - shoulder.rotation.x) * settle;
       shoulder.rotation.z = (index === 0 ? -1 : 1) * (0.07 + this.fall * 0.9);
       elbow.rotation.x += (elbowTarget - elbow.rotation.x) * settle;

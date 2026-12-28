@@ -6,6 +6,7 @@ public sealed record EconomyConfig
     public int StartingCoins { get; init; } = 100;
     public int BatteryPrice { get; init; } = 30;
     public int WaterPrice { get; init; } = 20;
+    public int GrenadePrice { get; init; } = 45;
 
     /// <summary>How many items of one kind can be bought in advance. Items brought out of a match may exceed it.</summary>
     public int StashLimit { get; init; } = 20;

@@ -25,7 +25,10 @@
           "enum": [
             "DoorKnock",
             "FuseBurned",
-            "DoorsSlam"
+            "DoorsSlam",
+            "StunHit",
+            "StunMiss",
+            "PurchaseMade"
           ]
         },
         "sectionId": {

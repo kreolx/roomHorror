@@ -24,6 +24,9 @@ export class Player {
   crates = new Map();
   crateResults = [];
   rewards = [];
+  grenades = new Map();
+  trader = null;
+  condition = null;
   inventory = [];
   caught = null;
   finished = null;
@@ -67,6 +70,9 @@ export class Player {
     if (type === "item.state") payload.available ? this.items.set(payload.itemId, payload) : this.items.delete(payload.itemId);
     if (type === "reward.granted") this.rewards.push(payload);
     if (type === "crate.state") this.crates.set(payload.crateId, payload);
+    if (type === "grenade.state") this.grenades.set(payload.grenadeId, payload);
+    if (type === "trader.state") this.trader = payload;
+    if (type === "player.state") this.condition = payload;
     if (type === "crate.result") this.crateResults.push(payload);
     if (type === "inventory.changed") this.inventory = payload.items;
     if (type === "world.sound") this.sounds.push(payload.sound);

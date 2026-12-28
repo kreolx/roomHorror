@@ -137,12 +137,13 @@
         pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none;
       }
       .touch-button:active, .touch-button.is-held { background: rgba(141, 169, 185, 0.52); }
+      .touch-trade { border-color: #6b5a35; color: #ffc46b; }
       .touch-sprint { grid-column: 1 / -1; min-height: 50px; }
 
       .hud-fuse.is-ready .hud-meter-label { color: #ffc46b; }
-      .hud-flashlight.is-low .hud-meter-label { color: #d59a86; }
+      .hud-baton.is-low .hud-meter-label, .hud-flashlight.is-low .hud-meter-label { color: #d59a86; }
       .hud-objective { max-width: 220px; margin-top: 6px; color: #cbb8a4; font-size: 11px; letter-spacing: 0.03em; text-transform: none; }
-      .match-glare { position: absolute; inset: 0; background: #fffdf2; opacity: 0; pointer-events: none; }
+      .match-glare { position: absolute; inset: 0; background: #fffdf2; opacity: 0; transition: opacity 110ms linear; pointer-events: none; }
       .match-overlay {
         position: absolute; inset: 0; z-index: 10; display: grid; place-content: center; justify-items: center; gap: 14px;
         padding: 24px; background: radial-gradient(circle, rgba(12, 6, 6, 0.72), rgba(3, 1, 1, 0.97)); text-align: center;

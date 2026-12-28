@@ -36,22 +36,64 @@ public sealed record GameBalanceConfig
     public float CatchCooldownSeconds { get; init; } = 4f;
 
     /// <summary>Gets the range at which a flashlight freezes a monster.</summary>
-    public float FreezeRange { get; init; } = 10f;
+    public float FreezeRange { get; init; } = 6f;
 
-    /// <summary>Gets the half-angle of the freezing cone in degrees; it is a little narrower than the visible light.</summary>
-    public float FreezeHalfAngleDegrees { get; init; } = 22f;
+    /// <summary>Gets the half-angle of the freezing cone in degrees; it is much narrower than the visible light.</summary>
+    public float FreezeHalfAngleDegrees { get; init; } = 15f;
 
     /// <summary>Gets how long the light must touch a monster to freeze it.</summary>
-    public float FreezeExposureSeconds { get; init; } = 0.15f;
+    public float FreezeExposureSeconds { get; init; } = 0.4f;
 
     /// <summary>Gets how long a monster stays frozen after the light has left it.</summary>
-    public float FreezeLingerSeconds { get; init; } = 2.5f;
+    public float FreezeLingerSeconds { get; init; } = 0.8f;
 
-    /// <summary>Gets how much light in one freeze frightens a monster.</summary>
-    public float FrightExposureSeconds { get; init; } = 3f;
+    /// <summary>Gets how long the light can hold a monster at all; then its eyes get used to it.</summary>
+    public float FreezeLimitSeconds { get; init; } = 2.5f;
 
-    /// <summary>Gets how long a frightened monster cannot catch anyone and does not react to light; an AI monster runs away.</summary>
-    public float FrightSeconds { get; init; } = 8f;
+    /// <summary>Gets how long the light does nothing to a monster which has got used to it.</summary>
+    public float LightImmunitySeconds { get; init; } = 8f;
+
+    /// <summary>Gets how long a monster scared by a flashbang cannot catch anyone; an AI monster runs away.</summary>
+    public float FrightSeconds { get; init; } = 10f;
+
+    /// <summary>Gets how far a stun baton reaches; it is more than a monster needs to catch.</summary>
+    public float StunReach { get; init; } = 1.8f;
+
+    /// <summary>Gets the half-angle of a strike in degrees.</summary>
+    public float StunHalfAngleDegrees { get; init; } = 50f;
+
+    /// <summary>Gets how long a strike paralyses a monster.</summary>
+    public float StunSeconds { get; init; } = 5f;
+
+    /// <summary>Gets the pause between two strikes.</summary>
+    public float StunCooldownSeconds { get; init; } = 1.2f;
+
+    /// <summary>Gets how many strikes a full baton holds. Every hit uses one, a miss is free.</summary>
+    public int StunChargesMax { get; init; } = 3;
+
+    /// <summary>Gets the strikes in the baton at the start of a match.</summary>
+    public int StunChargesAtStart { get; init; } = 2;
+
+    /// <summary>Gets the strikes added by one battery.</summary>
+    public int StunChargesPerBattery { get; init; } = 1;
+
+    /// <summary>Gets how far a flashbang can be thrown.</summary>
+    public float GrenadeThrowDistance { get; init; } = 7f;
+
+    /// <summary>Gets the time from a throw to the explosion.</summary>
+    public float GrenadeFuseSeconds { get; init; } = 1.3f;
+
+    /// <summary>Gets the radius of an explosion.</summary>
+    public float GrenadeRadius { get; init; } = 5f;
+
+    /// <summary>Gets how long an explosion blinds and deafens a player.</summary>
+    public float FlashSeconds { get; init; } = 5f;
+
+    /// <summary>Gets the time to walk away from a trap which has just been set.</summary>
+    public float TrapArmingSeconds { get; init; } = 2.5f;
+
+    /// <summary>Gets how close somebody must come to set off a trap.</summary>
+    public float TrapTriggerDistance { get; init; } = 0.8f;
 
     /// <summary>Gets the speed of a chasing AI monster relative to a human, who can therefore gain distance.</summary>
     public float ChaseSpeedFactor { get; init; } = 0.88f;
@@ -102,12 +144,15 @@ public sealed record GameBalanceConfig
     public int ApartmentCratesMax { get; init; } = 2;
 
     /// <summary>Gets the chance that a box contains a battery.</summary>
-    public float CrateBatteryChance { get; init; } = 0.55f;
+    public float CrateBatteryChance { get; init; } = 0.52f;
 
-    /// <summary>Gets the chance that a box contains water; what remains is the chance of an empty box.</summary>
-    public float CrateWaterChance { get; init; } = 0.34f;
+    /// <summary>Gets the chance that a box contains water.</summary>
+    public float CrateWaterChance { get; init; } = 0.31f;
 
-    /// <summary>Gets how many batteries, and separately how many bottles of water, a human can carry.</summary>
+    /// <summary>Gets the chance that a box contains a flashbang; what remains is the chance of an empty box.</summary>
+    public float CrateGrenadeChance { get; init; } = 0.08f;
+
+    /// <summary>Gets how many items of each kind (batteries, water, flashbangs) a human can carry.</summary>
     public int MaxSupplies { get; init; } = 3;
 
     /// <summary>Gets the charge of a full flashlight.</summary>

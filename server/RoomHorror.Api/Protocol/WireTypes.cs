@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using RoomHorror.Game.Core;
+using RoomHorror.Game.Items;
 
 namespace RoomHorror.Api.Protocol;
 
@@ -42,7 +43,10 @@ public enum SoundKind
 {
     DoorKnock,
     FuseBurned,
-    DoorsSlam
+    DoorsSlam,
+    StunHit,
+    StunMiss,
+    PurchaseMade
 }
 
 public enum CatchChoice
@@ -161,6 +165,16 @@ public sealed record ItemUsePayload
     public required string ItemId { get; init; }
 }
 
+public sealed record GrenadeUsePayload
+{
+    public required string Mode { get; init; }
+}
+
+public sealed record TraderBuyPayload
+{
+    public required string ItemType { get; init; }
+}
+
 public sealed record FlashlightSetEnabledPayload
 {
     public required bool Enabled { get; init; }
@@ -226,7 +240,34 @@ public sealed record PlayerStatePayload
     public required float FlashlightCharge { get; init; }
     public required float BlindedSeconds { get; init; }
     public required float FrightenedSeconds { get; init; }
+    public required float FlashedSeconds { get; init; }
+    public required int StunCharges { get; init; }
     public required int HumansRemaining { get; init; }
+}
+
+public sealed record GrenadeStatePayload
+{
+    public required string GrenadeId { get; init; }
+    public required string SectionId { get; init; }
+    public required Vector3Dto Origin { get; init; }
+    public required Vector3Dto LocalPosition { get; init; }
+    public required GrenadeState State { get; init; }
+}
+
+public sealed record TraderOfferDto
+{
+    public required string ItemType { get; init; }
+    public required int Price { get; init; }
+}
+
+public sealed record TraderStatePayload
+{
+    public required string SectionId { get; init; }
+    public required Vector3Dto LocalPosition { get; init; }
+    public required IReadOnlyList<TraderOfferDto> Offers { get; init; }
+
+    /// <summary>The wallet of the recipient; null without a profile.</summary>
+    public required int? Coins { get; init; }
 }
 
 public sealed record ItemStatePayload

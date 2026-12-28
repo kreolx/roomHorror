@@ -79,74 +79,65 @@ public sealed class MonsterTests
     }
 
     [Fact]
-    public void LightFreezesAMonsterInTheConeAndThenFrightensIt()
+    public void LightHoldsAMonsterOnlyForAMoment()
     {
         var condition = new MonsterCondition(Balance);
         var human = new HumanPresence("h", "s", Vector3.Zero, 0f, 0f, FlashlightOn: true, IsRunning: false);
 
-        Advance(1f, human with { Yaw = 0.5f });
+        Advance(1f, human with { Yaw = 0.4f });
         Assert.False(condition.IsBlinded);
         Advance(1f, human with { FlashlightOn = false });
         Assert.False(condition.IsBlinded);
 
-        Advance(0.3f, human); // Its back is turned to the light; that does not matter.
+        Advance(0.5f, human); // Its back is turned to the light; that does not matter.
         Assert.True(condition.IsBlinded);
-        Advance(Balance.FreezeLingerSeconds - 0.3f, human with { Yaw = MathF.PI });
-        Assert.True(condition.IsBlinded);
-        Advance(0.6f, human with { Yaw = MathF.PI });
+        Advance(Balance.FreezeLingerSeconds + 0.1f, human with { FlashlightOn = false });
         Assert.False(condition.IsBlinded);
 
-        Advance(1f, human); // There is no protection: it freezes again at once.
+        Advance(1f, human);
         Assert.True(condition.IsBlinded);
-        Advance(Balance.FrightExposureSeconds - 0.8f, human);
-        Assert.True(condition.IsFrightened);
+        Advance(Balance.FreezeLimitSeconds, human);
         Assert.False(condition.IsBlinded);
+        Advance(Balance.LightImmunitySeconds - 1f, human); // Its eyes have got used to the light.
+        Assert.False(condition.IsBlinded);
+        Assert.False(condition.IsFrightened);
+        Advance(2f, human);
+        Assert.True(condition.IsBlinded);
 
-        void Advance(float seconds, HumanPresence presence)
-        {
-            for (float time = 0f; time < seconds; time += MovementSimulator.StepSeconds)
-            {
-                condition.Update(MovementSimulator.StepSeconds, "s", new Vector3(0f, 0f, -5f), 0f, [presence]);
-            }
-        }
+        void Advance(float seconds, HumanPresence presence) => MonsterTests.Advance(condition, seconds, presence);
     }
 
     [Fact]
-    public void HumanWhoKeepsLightOnTheMonsterIsNotCaughtAndDrivesItAway()
+    public void BatonParalysesAndFlashbangScares()
+    {
+        var condition = new MonsterCondition(Balance);
+        var human = new HumanPresence("h", "s", new Vector3(0f, 0f, -5.8f), 0f, 0f, false, false);
+
+        condition.Stun();
+        Assert.Null(Advance(condition, Balance.StunSeconds - 0.2f, human));
+        Assert.True(condition.IsBlinded);
+        Assert.Equal("h", Advance(condition, 1f, human));
+
+        condition = new MonsterCondition(Balance);
+        condition.Stun();
+        condition.Scare();
+        Assert.False(condition.IsBlinded);
+        Assert.Null(Advance(condition, Balance.FrightSeconds - 0.2f, human));
+        Assert.True(condition.IsFrightened);
+        Assert.Equal("h", Advance(condition, 1f, human));
+    }
+
+    [Fact]
+    public void ScaredMonsterLeavesTheSection()
     {
         for (ulong seed = 1; seed <= 40; seed++)
         {
             var match = new MatchFixture(seed);
             Monster monster = match.Director.Monsters[0];
-            HumanPresence human = match.CorridorHuman(new Vector3(0f, 0f, 1f)) with { FlashlightOn = true };
-            bool wasFrozen = false;
-            int departures = 0;
-            for (int step = 0; step < 20 * 180; step++)
-            {
-                Vector3 offset = monster.Movement.Position - human.Position;
-                if (monster.SectionId == human.SectionId && offset.Length() > 0.1f)
-                {
-                    human = human with { Yaw = SectionGeometry.YawTowards(offset) };
-                }
-
-                Vector3 before = monster.Movement.Position;
-                Assert.Empty(match.Advance(human));
-                if (monster.State == MonsterState.Blinded)
-                {
-                    Assert.Equal(before, monster.Movement.Position);
-                    wasFrozen = true;
-                }
-
-                if (wasFrozen && monster.SectionId != human.SectionId)
-                {
-                    departures++;
-                    wasFrozen = false;
-                }
-
-                match.AssertMonsterIsInsideTheRoom();
-            }
-
-            Assert.True(departures > 0, $"Seed {seed}: the monster is still here ({monster.State}).");
+            HumanPresence human = match.CorridorHuman(new Vector3(0f, 0f, 1f));
+            match.AdvanceUntil(human, () => monster.SectionId == human.SectionId, 60);
+            monster.Condition.Scare();
+            match.AdvanceUntil(human, () => monster.SectionId != human.SectionId, (int)Balance.FrightSeconds);
         }
     }
 
@@ -160,7 +151,7 @@ public sealed class MonsterTests
             Vector3.Distance(monster.Movement.Position, human.Position) < 3f, 60);
 
         Vector3 toMonster = monster.Movement.Position - human.Position;
-        for (int step = 0; step < 6; step++)
+        for (int step = 0; step < 10; step++)
         {
             Assert.Empty(match.Advance(human with { FlashlightOn = true, Yaw = SectionGeometry.YawTowards(toMonster) }));
         }
@@ -174,7 +165,7 @@ public sealed class MonsterTests
             Assert.Empty(match.Advance(human));
         }
 
-        Assert.True(Vector3.Distance(monster.Movement.Position, human.Position) > 8f);
+        Assert.InRange(Vector3.Distance(monster.Movement.Position, human.Position), 5f, 40f);
     }
 
     [Theory]
@@ -189,6 +180,18 @@ public sealed class MonsterTests
             .Any(_ => condition.Update(MovementSimulator.StepSeconds, "s", Vector3.Zero, monsterYaw, [human]) == "h");
 
         Assert.Equal(expected, caught);
+    }
+
+    /// <summary>Runs a condition of a monster five metres in front of the origin which looks away from it.</summary>
+    private static string? Advance(MonsterCondition condition, float seconds, HumanPresence presence)
+    {
+        string? caught = null;
+        for (float time = 0f; time < seconds; time += MovementSimulator.StepSeconds)
+        {
+            caught ??= condition.Update(MovementSimulator.StepSeconds, "s", new Vector3(0f, 0f, -5f), 0f, [presence]);
+        }
+
+        return caught;
     }
 
     private sealed class MatchFixture

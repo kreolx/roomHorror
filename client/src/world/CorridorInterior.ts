@@ -1,5 +1,6 @@
 import { Group, MeshBasicMaterial, MeshStandardMaterial, PointLight, TorusGeometry } from "three";
 import type { BufferGeometry, Material } from "three";
+import { HumanBody } from "../gameplay/HumanBody";
 import { ElevatorDoorSkins } from "./ElevatorDoors";
 import type { ElevatorDoors } from "./ElevatorDoors";
 import { InteriorKit, age, hash, mergeStaticMeshes, pick } from "./InteriorKit";
@@ -16,6 +17,8 @@ const DOOR_WIDTH = 1.35;
 const DOOR_HEIGHT = 2.35;
 const DOORS_PER_SIDE = 10;
 const DOOR_SPACING = 3;
+/** The hatch of the trader in the right wall by the elevator (Trader.Position on the server). */
+const HATCH = { start: -16.2, end: -14.8, bottom: 0.95, top: 2.05, depth: 1.1 };
 const LAMPS = [12, 4, -4, -12] as const;
 /** The last sentences are for those who read walls. */
 const SCRIBBLES = ["Витя + Оля", "Здесь был Коля", "Спартак", "Не открывай, если стучат", "Оно видит свет", "Там был другой этаж"];
@@ -56,6 +59,11 @@ export class CorridorInterior {
   private readonly deadBulb = this.kit.matte(0x4b4a42, 0.3);
   private readonly exitSign = this.kit.own(new MeshBasicMaterial({ map: this.kit.texture(paintExitSign, 256, 80) }));
   private readonly elevatorDoors = new ElevatorDoorSkins(this.kit, this.laminate, this.steel, this.rubber);
+  private readonly traderSign = this.kit.decal(paintTraderSign, 512, 128);
+  /** The kiosk glows by itself: one more lamp would rebuild the shaders of every corridor. */
+  private readonly kioskWood = glowing(this.kit.painted(paintLaminate, 0.6), 0x5a3d1c);
+  private readonly kioskWall = glowing(this.kit.painted(paintWhitewash, 1), 0x3a2c16);
+  private readonly glass = this.kit.own(new MeshStandardMaterial({ color: 0x5d7f86, roughness: 0.15 }));
   private readonly scribbles = SCRIBBLES.map((text) => this.kit.decal(paintScribble(text), 512, 96));
   /** Scratched through the dark laminate down to the pale board. */
   private readonly cabinScratch = this.kit.decal(paintScribble(SCRIBBLES[5]!, "rgba(214, 186, 142, 0.9)"), 512, 96);
@@ -63,9 +71,12 @@ export class CorridorInterior {
   private readonly floorWord = this.kit.decal(paintFloorWord, 256, 96, 0xa8362a);
 
   /** Fills the group. The floor is only decoration here: it is painted on the wall by the elevator. */
-  public build(group: Group, sectionId: string, floor: number | null, hasStreetExit: boolean): CorridorParts {
+  public build(group: Group, sectionId: string, floor: number | null, hasStreetExit: boolean, hasTrader: boolean): CorridorParts {
     const variant = hash(sectionId);
-    this.addShell(group, pick(this.paints, variant));
+    this.addShell(group, pick(this.paints, variant), hasTrader);
+    if (hasTrader) {
+      this.addHatch(group);
+    }
     this.addPipes(group);
     this.addElevator(group, floor);
     this.addFarEnd(group, hasStreetExit);
@@ -75,6 +86,14 @@ export class CorridorInterior {
     LAMPS.forEach((z, index) => this.addLampBody(group, z, index !== brokenLamp));
 
     const geometries = mergeStaticMeshes(group);
+    if (hasTrader) {
+      const trader = new HumanBody("trader");
+      trader.root.position.set(HALF_WIDTH + 0.72, 0, (HATCH.start + HATCH.end) / 2);
+      trader.root.rotation.y = Math.PI / 2;
+      trader.update(1, 0, 0);
+      group.add(trader.root);
+      geometries.push(...trader.geometries);
+    }
     const lamps = LAMPS.map((z, index) => {
       const lamp = new PointLight(0xe6d3a0, index === brokenLamp ? 0.5 : 7.5, 11, 1.8);
       lamp.position.set(0, HEIGHT - 0.32, z);
@@ -98,14 +117,20 @@ export class CorridorInterior {
     this.kit.dispose();
   }
 
-  private addShell(group: Group, paint: Material): void {
+  private addShell(group: Group, paint: Material, hasTrader: boolean): void {
     this.kit.box(group, [HALF_WIDTH * 2, 0.18, LENGTH], [0, -0.09, 0], this.tiles, false);
     this.kit.box(group, [HALF_WIDTH * 2, 0.12, LENGTH], [0, HEIGHT + 0.06, 0], this.whitewash, false);
     for (const side of [-1, 1]) {
       let start = -LENGTH / 2;
       for (let index = 0; index < DOORS_PER_SIDE; index += 1) {
         const door = doorZ(index);
-        this.addWallPart(group, paint, side, start, door - DOOR_WIDTH / 2);
+        const end = door - DOOR_WIDTH / 2;
+        if (hasTrader && side === 1 && index === 0) {
+          this.addWallPart(group, paint, side, start, HATCH.start);
+          this.addWallPart(group, paint, side, HATCH.end, end);
+        } else {
+          this.addWallPart(group, paint, side, start, end);
+        }
         this.addDoorSurround(group, side, door);
         start = door + DOOR_WIDTH / 2;
       }
@@ -122,6 +147,45 @@ export class CorridorInterior {
     this.kit.box(group, [WALL, upper, length], [x, PAINT_HEIGHT + upper / 2, z], this.whitewash, false);
     this.kit.box(group, [0.01, 0.035, length], [side * (FACE - 0.003), PAINT_HEIGHT, z], this.stripe, false);
     this.kit.box(group, [0.02, 0.12, length], [side * (FACE - 0.008), 0.06, z], this.stripe, false);
+  }
+
+  /** A kitchen turned into a kiosk: a window in the wall with a counter, a lamp and shelves of goods behind it. */
+  private addHatch(group: Group): void {
+    const { start, end, bottom, top, depth } = HATCH;
+    const width = end - start;
+    const z = (start + end) / 2;
+    const back = HALF_WIDTH + depth;
+    const inside = HALF_WIDTH + depth / 2;
+    this.kit.box(group, [WALL, bottom, width], [HALF_WIDTH, bottom / 2, z], this.paints[0]!, false);
+    this.kit.box(group, [WALL, HEIGHT - top, width], [HALF_WIDTH, (HEIGHT + top) / 2, z], this.whitewash, false);
+    this.kit.box(group, [0.34, 0.05, width + 0.1], [HALF_WIDTH - 0.06, bottom + 0.02, z], this.woodwork, false);
+    this.kit.box(group, [0.05, 0.07, width + 0.14], [FACE - 0.02, top, z], this.frame, false);
+    for (const edge of [start, end]) {
+      this.kit.box(group, [0.05, top - bottom, 0.07], [FACE - 0.02, (top + bottom) / 2, edge], this.frame, false);
+      this.kit.box(group, [depth, HEIGHT, 0.06], [inside, HEIGHT / 2, edge], this.kioskWall, false);
+    }
+    this.kit.box(group, [0.06, HEIGHT, width], [back, HEIGHT / 2, z], this.kioskWood, false);
+    this.kit.box(group, [depth, 0.06, width], [inside, HEIGHT - 0.3, z], this.kioskWall, false);
+    this.kit.cylinder(group, 0.05, 0.1, [HALF_WIDTH + 0.35, top + 0.28, z + 0.25], this.bulb);
+    for (const [shelf, y] of [1.25, 1.6, 1.95].entries()) {
+      this.kit.box(group, [0.22, 0.025, width - 0.08], [back - 0.14, y, z], this.woodwork, false);
+      for (let index = 0; index < 9; index += 1) {
+        const place = [back - 0.14, y, start + 0.16 + index * 0.135] as const;
+        if (shelf === 0) {
+          this.kit.cylinder(group, 0.035, 0.2, [place[0], y + 0.11, place[2]], this.glass);
+          this.kit.cylinder(group, 0.014, 0.06, [place[0], y + 0.24, place[2]], this.glass);
+        } else if (shelf === 1) {
+          this.kit.box(group, [0.05, 0.09, 0.05], [place[0], y + 0.06, place[2]], index % 3 === 0 ? this.mailbox : this.redLamp, false);
+        } else {
+          this.kit.cylinder(group, 0.035, 0.12, [place[0], y + 0.07, place[2]], this.cabinet);
+        }
+      }
+    }
+    // Samples on the counter.
+    this.kit.box(group, [0.06, 0.1, 0.06], [HALF_WIDTH - 0.08, bottom + 0.095, start + 0.2], this.redLamp, false);
+    this.kit.cylinder(group, 0.035, 0.2, [HALF_WIDTH - 0.08, bottom + 0.145, start + 0.36], this.glass);
+    this.kit.cylinder(group, 0.035, 0.12, [HALF_WIDTH - 0.08, bottom + 0.105, start + 0.52], this.cabinet);
+    this.kit.plane(group, 1.3, 0.32, [FACE - 0.006, top + 0.27, z], this.traderSign).rotation.y = -Math.PI / 2;
   }
 
   private addDoorSurround(group: Group, side: number, z: number): void {
@@ -364,6 +428,11 @@ export class CorridorInterior {
   }
 }
 
+function glowing(material: MeshStandardMaterial, color: number): MeshStandardMaterial {
+  material.emissive.setHex(color);
+  return material;
+}
+
 function doorZ(index: number): number {
   return (index - (DOORS_PER_SIDE - 1) / 2) * DOOR_SPACING;
 }
@@ -484,6 +553,14 @@ function paintFloorWord(context: CanvasRenderingContext2D, width: number, height
   context.textBaseline = "middle";
   context.fillStyle = "#ffffff";
   context.fillText("этаж", width / 2, height / 2, width);
+}
+
+function paintTraderSign(context: CanvasRenderingContext2D, width: number, height: number): void {
+  context.font = `700 ${height * 0.62}px "Arial Narrow", Arial, sans-serif`;
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillStyle = "rgba(150, 34, 22, 0.92)";
+  context.fillText("ХОЗТОВАРЫ", width / 2, height / 2, width - 16);
 }
 
 function paintExitSign(context: CanvasRenderingContext2D, width: number, height: number): void {

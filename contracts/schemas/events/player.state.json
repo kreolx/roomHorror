@@ -26,6 +26,8 @@
         "flashlightCharge",
         "blindedSeconds",
         "frightenedSeconds",
+        "flashedSeconds",
+        "stunCharges",
         "humansRemaining"
       ],
       "properties": {
@@ -67,6 +69,12 @@
         },
         "frightenedSeconds": {
           "type": "number"
+        },
+        "flashedSeconds": {
+          "type": "number"
+        },
+        "stunCharges": {
+          "type": "integer"
         },
         "humansRemaining": {
           "type": "integer"

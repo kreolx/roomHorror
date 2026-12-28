@@ -1,5 +1,11 @@
 import type { TouchControls } from "./TouchControls";
 
+export type GameAction = "strike" | "loadBaton" | "throwGrenade" | "setTrap" | "buy1" | "buy2" | "buy3";
+
+const ACTION_KEYS: Readonly<Record<string, GameAction>> = {
+  KeyT: "loadBaton", KeyG: "throwGrenade", KeyX: "setTrap", Digit1: "buy1", Digit2: "buy2", Digit3: "buy3",
+};
+
 export interface InputSnapshot {
   /** Normalized local movement axes in the range [-1, 1]. */
   readonly forward: number;
@@ -14,6 +20,8 @@ export interface InputSnapshot {
   readonly flashlightPressed: boolean;
   readonly batteryPressed: boolean;
   readonly waterPressed: boolean;
+  /** Everything else that happens once per press. */
+  readonly actions: ReadonlySet<GameAction>;
   readonly pointerLocked: boolean;
   readonly touchActive: boolean;
 }
@@ -31,6 +39,7 @@ export class InputManager {
   private flashlightPressed = false;
   private batteryPressed = false;
   private waterPressed = false;
+  private readonly actions = new Set<GameAction>();
 
   public constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -38,6 +47,7 @@ export class InputManager {
   ) {
     const signal = this.abortController.signal;
     document.addEventListener("keydown", this.handleKeyDown, { signal });
+    document.addEventListener("mousedown", this.handleMouseDown, { signal });
     document.addEventListener("keyup", this.handleKeyUp, { signal });
     document.addEventListener("mousemove", this.handleMouseMove, { signal });
     document.addEventListener("pointerlockchange", this.handlePointerLockChange, { signal });
@@ -90,6 +100,7 @@ export class InputManager {
       flashlightPressed: this.flashlightPressed || (touch?.flashlightPressed ?? false),
       batteryPressed: this.batteryPressed || (touch?.batteryPressed ?? false),
       waterPressed: this.waterPressed || (touch?.waterPressed ?? false),
+      actions: new Set([...this.actions, ...(touch?.actions ?? [])]),
       pointerLocked: this.pointerLocked,
       touchActive: this.touchControls?.active ?? false,
     };
@@ -102,6 +113,7 @@ export class InputManager {
     this.flashlightPressed = false;
     this.batteryPressed = false;
     this.waterPressed = false;
+    this.actions.clear();
     return snapshot;
   }
 
@@ -144,6 +156,10 @@ export class InputManager {
       event.preventDefault();
     }
     this.keys.add(event.code);
+    const action = ACTION_KEYS[event.code];
+    if (!event.repeat && action !== undefined) {
+      this.actions.add(action);
+    }
     if (!event.repeat && event.code === "KeyE") {
       this.interactPressed = true;
     }
@@ -161,6 +177,13 @@ export class InputManager {
     }
     if (!event.repeat && event.code === "ArrowDown") {
       this.elevatorDownPressed = true;
+    }
+  };
+
+  private readonly handleMouseDown = (event: MouseEvent): void => {
+    // The click that captures the mouse comes before the lock, so it is not a strike.
+    if (this.pointerLocked && event.button === 0) {
+      this.actions.add("strike");
     }
   };
 
@@ -195,6 +218,7 @@ export class InputManager {
 
   private readonly clearKeyboard = (): void => {
     this.keys.clear();
+    this.actions.clear();
     this.interactPressed = false;
     this.elevatorUpPressed = false;
     this.elevatorDownPressed = false;

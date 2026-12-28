@@ -14,6 +14,7 @@ internal sealed class MatchEventSender(string matchId, EnvelopeSerializer serial
 {
     public const string BatteryItemType = ProfileStore.BatteryItemType;
     public const string WaterItemType = ProfileStore.WaterItemType;
+    public const string GrenadeItemType = ProfileStore.GrenadeItemType;
     private const string FuseItemType = "Fuse";
     private long _sequence;
 
@@ -37,7 +38,8 @@ internal sealed class MatchEventSender(string matchId, EnvelopeSerializer serial
 
     /// <summary>Sends everything a client needs to show a section: template, doors, items, boxes and the elevator.</summary>
     public void Section(
-        PlayerSession recipient, WorldGraph world, SectionNode section, IEnumerable<FuseItem> items, IEnumerable<Crate> crates)
+        PlayerSession recipient, WorldGraph world, SectionNode section, IEnumerable<FuseItem> items, IEnumerable<Crate> crates,
+        IEnumerable<Grenade> grenades)
     {
         DoorEndpoint[] doors = section.DoorEndpointIds.Select(id => world.Endpoints[id]).ToArray();
         Send(recipient, "world.sectionPrepare", new WorldSectionPreparePayload
@@ -47,6 +49,7 @@ internal sealed class MatchEventSender(string matchId, EnvelopeSerializer serial
             TemplateId = section switch
             {
                 CorridorNode { HasStreetExit: true } => "corridor-exit-graybox",
+                _ when Trader.IsIn(section) => "corridor-trader-graybox",
                 CorridorNode => "corridor-graybox",
                 _ => "apartment-graybox"
             },
@@ -70,6 +73,11 @@ internal sealed class MatchEventSender(string matchId, EnvelopeSerializer serial
         foreach (Crate crate in crates)
         {
             Crate(recipient, crate);
+        }
+
+        foreach (Grenade grenade in grenades)
+        {
+            Grenade(recipient, grenade);
         }
 
         if (section is CorridorNode corridor)
@@ -119,6 +127,8 @@ internal sealed class MatchEventSender(string matchId, EnvelopeSerializer serial
             FlashlightCharge = player.FlashlightCharge,
             BlindedSeconds = player.MonsterCondition.BlindRemaining,
             FrightenedSeconds = player.MonsterCondition.FrightRemaining,
+            FlashedSeconds = player.FlashedSeconds,
+            StunCharges = player.StunCharges,
             HumansRemaining = humansRemaining
         });
 
@@ -160,8 +170,9 @@ internal sealed class MatchEventSender(string matchId, EnvelopeSerializer serial
             Items = new[]
             {
                 new InventoryItemDto { ItemId = player.CarriedFuseId ?? "", ItemType = FuseItemType, Quantity = player.CarriedFuseId is null ? 0 : 1 },
-                new InventoryItemDto { ItemId = BatteryItemType, ItemType = BatteryItemType, Quantity = player.Batteries },
-                new InventoryItemDto { ItemId = WaterItemType, ItemType = WaterItemType, Quantity = player.Water }
+                new InventoryItemDto { ItemId = BatteryItemType, ItemType = BatteryItemType, Quantity = player.Bag.Batteries },
+                new InventoryItemDto { ItemId = WaterItemType, ItemType = WaterItemType, Quantity = player.Bag.Water },
+                new InventoryItemDto { ItemId = GrenadeItemType, ItemType = GrenadeItemType, Quantity = player.Bag.Grenades }
             }.Where(item => item.Quantity > 0).ToArray()
         });
 
@@ -174,6 +185,26 @@ internal sealed class MatchEventSender(string matchId, EnvelopeSerializer serial
             Opened = crate.IsOpened
         });
 
+    public void Grenade(PlayerSession recipient, Grenade grenade) =>
+        Send(recipient, "grenade.state", new GrenadeStatePayload
+        {
+            GrenadeId = grenade.Id,
+            SectionId = grenade.SectionId,
+            Origin = ToDto(grenade.Origin),
+            LocalPosition = ToDto(grenade.Position),
+            State = grenade.State
+        });
+
+    public void TraderOffers(PlayerSession recipient, string sectionId, EconomyConfig prices, int? coins) =>
+        Send(recipient, "trader.state", new TraderStatePayload
+        {
+            SectionId = sectionId,
+            LocalPosition = ToDto(Trader.Position),
+            Offers = ProfileStore.PriceList(prices)
+                .Select(offer => new TraderOfferDto { ItemType = offer.ItemType, Price = offer.Price }).ToArray(),
+            Coins = coins
+        });
+
     public void CrateResult(PlayerSession recipient, Crate crate) =>
         Send(recipient, "crate.result", new CrateResultPayload
         {
@@ -182,6 +213,7 @@ internal sealed class MatchEventSender(string matchId, EnvelopeSerializer serial
             {
                 CrateLoot.Battery => BatteryItemType,
                 CrateLoot.Water => WaterItemType,
+                CrateLoot.Grenade => GrenadeItemType,
                 _ => null
             }
         });

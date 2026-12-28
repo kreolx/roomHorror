@@ -3,7 +3,7 @@ export interface MatchOverlayCallbacks {
   onLeave: () => void;
 }
 
-/** Full-screen decisions and results of a match, and the glare of a flashlight in the eyes of a player monster. */
+/** Full-screen decisions and results of a match, and the glare of flashlights and flashbangs. */
 export class MatchOverlay {
   private readonly panel = document.createElement("div");
   private readonly title = document.createElement("h2");
@@ -43,9 +43,9 @@ export class MatchOverlay {
     this.panel.hidden = true;
   }
 
-  /** Whites out a part of the view, from 0 to 1. A frozen player still has to see who holds the light. */
+  /** Whites out the view, from 0 to 1. */
   public setGlare(strength: number): void {
-    this.glare.style.opacity = String(Math.min(0.6, strength));
+    this.glare.style.opacity = strength.toFixed(2);
   }
 
   public dispose(): void {

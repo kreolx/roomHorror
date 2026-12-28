@@ -1,3 +1,5 @@
+import type { GameAction } from "./InputManager";
+
 export interface TouchInputSnapshot {
   readonly forward: number;
   readonly strafe: number;
@@ -8,6 +10,7 @@ export interface TouchInputSnapshot {
   readonly flashlightPressed: boolean;
   readonly batteryPressed: boolean;
   readonly waterPressed: boolean;
+  readonly actions: ReadonlySet<GameAction>;
   readonly elevatorUpPressed: boolean;
   readonly elevatorDownPressed: boolean;
 }
@@ -32,6 +35,8 @@ export class TouchControls {
   private flashlightPressed = false;
   private batteryPressed = false;
   private waterPressed = false;
+  private readonly actions = new Set<GameAction>();
+  private readonly actionButtons = new Map<GameAction, HTMLButtonElement>();
   private readonly batteryButton: HTMLButtonElement;
   private readonly waterButton: HTMLButtonElement;
   private elevatorUpPressed = false;
@@ -48,6 +53,13 @@ export class TouchControls {
         <div class="touch-joystick-knob"></div>
       </div>
       <div class="touch-actions">
+        <button class="touch-button touch-trade" data-action="buy1" type="button" hidden></button>
+        <button class="touch-button touch-trade" data-action="buy2" type="button" hidden></button>
+        <button class="touch-button touch-trade" data-action="buy3" type="button" hidden></button>
+        <button class="touch-button" data-action="throwGrenade" type="button" aria-label="Throw a flashbang" hidden>THROW</button>
+        <button class="touch-button" data-action="setTrap" type="button" aria-label="Set a flashbang as a trap" hidden>TRAP</button>
+        <button class="touch-button" data-action="loadBaton" type="button" aria-label="Load a battery into the stun baton" hidden>CHARGE BATON</button>
+        <button class="touch-button" data-action="strike" type="button" aria-label="Strike with the stun baton" hidden>STRIKE</button>
         <button class="touch-button touch-elevator-up" type="button" aria-label="Elevator up" hidden>▲ UP</button>
         <button class="touch-button touch-elevator-down" type="button" aria-label="Elevator down" hidden>▼ DOWN</button>
         <button class="touch-button touch-battery" type="button" aria-label="Insert a battery" hidden>BATTERY</button>
@@ -81,6 +93,13 @@ export class TouchControls {
     this.bindActionButton(flashlight, () => {
       this.flashlightPressed = true;
     });
+    for (const button of this.root.querySelectorAll<HTMLButtonElement>("[data-action]")) {
+      const action = button.dataset.action as GameAction;
+      this.actionButtons.set(action, button);
+      this.bindActionButton(button, () => {
+        this.actions.add(action);
+      });
+    }
     this.batteryButton = battery;
     this.bindActionButton(battery, () => {
       this.batteryPressed = true;
@@ -128,6 +147,16 @@ export class TouchControls {
     this.waterButton.hidden = water === 0;
   }
 
+  public setActionVisible(action: GameAction, visible: boolean, text?: string): void {
+    const button = this.actionButtons.get(action);
+    if (button !== undefined) {
+      button.hidden = !visible;
+      if (text !== undefined && button.textContent !== text) {
+        button.textContent = text;
+      }
+    }
+  }
+
   public consumeSnapshot(): TouchInputSnapshot {
     const snapshot: TouchInputSnapshot = {
       forward: this.isActive ? this.forward : 0,
@@ -142,6 +171,7 @@ export class TouchControls {
       flashlightPressed: this.isActive && this.flashlightPressed,
       batteryPressed: this.isActive && this.batteryPressed,
       waterPressed: this.isActive && this.waterPressed,
+      actions: new Set(this.isActive ? this.actions : []),
       elevatorUpPressed: this.isActive && this.elevatorUpPressed,
       elevatorDownPressed: this.isActive && this.elevatorDownPressed,
     };
@@ -153,6 +183,7 @@ export class TouchControls {
     this.waterPressed = false;
     this.elevatorUpPressed = false;
     this.elevatorDownPressed = false;
+    this.actions.clear();
     return snapshot;
   }
 
@@ -315,6 +346,7 @@ export class TouchControls {
   }
 
   public releaseAll(): void {
+    this.actions.clear();
     this.joystickPointerId = null;
     this.lookPointerId = null;
     this.forward = 0;

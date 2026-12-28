@@ -4,12 +4,14 @@ import type {
   ElevatorDirection,
   ElevatorState,
   EntityState,
+  GrenadeState,
   MatchState,
   PlayerRole,
   PlayerStatus,
   QuaternionPayload,
   SectionType,
   SoundKind,
+  SupplyType,
   Vector3Payload,
   WorldPosition,
 } from "../world/types";
@@ -24,6 +26,9 @@ export const ClientCommand = {
   CrateOpen: "crate.open",
   ItemPickup: "item.pickup",
   ItemUse: "item.use",
+  StunStrike: "stun.strike",
+  GrenadeUse: "grenade.use",
+  TraderBuy: "trader.buy",
   FlashlightSetEnabled: "flashlight.setEnabled",
   CatchChoice: "catch.choice",
   ExitUse: "exit.use",
@@ -44,6 +49,8 @@ export const ServerEvent = {
   ItemState: "item.state",
   CrateState: "crate.state",
   CrateResult: "crate.result",
+  GrenadeState: "grenade.state",
+  TraderState: "trader.state",
   DoorState: "door.state",
   ElevatorState: "elevator.state",
   InventoryChanged: "inventory.changed",
@@ -92,6 +99,14 @@ export interface ItemUsePayload {
   itemId: string;
 }
 
+export interface GrenadeUsePayload {
+  mode: "throw" | "trap";
+}
+
+export interface TraderBuyPayload {
+  itemType: SupplyType;
+}
+
 export interface FlashlightSetEnabledPayload {
   enabled: boolean;
 }
@@ -118,6 +133,9 @@ export interface ClientCommandPayloadMap {
   "crate.open": CrateOpenPayload;
   "item.pickup": ItemPickupPayload;
   "item.use": ItemUsePayload;
+  "stun.strike": Record<string, never>;
+  "grenade.use": GrenadeUsePayload;
+  "trader.buy": TraderBuyPayload;
   "flashlight.setEnabled": FlashlightSetEnabledPayload;
   "catch.choice": CatchChoicePayload;
   "exit.use": Record<string, never>;
@@ -175,10 +193,14 @@ export interface PlayerStatePayload {
   flashlightOn: boolean;
   /** From 0 to 100. */
   flashlightCharge: number;
-  /** Above zero while the light keeps a monster frozen. */
+  /** Above zero while light or a stun baton keeps a monster motionless. */
   blindedSeconds: number;
-  /** Above zero while a monster ignores light but cannot catch. */
+  /** Above zero while a monster scared by a flashbang cannot catch. */
   frightenedSeconds: number;
+  /** Above zero while a flashbang blinds and deafens the player. */
+  flashedSeconds: number;
+  /** Strikes left in the stun baton. */
+  stunCharges: number;
   humansRemaining: number;
 }
 
@@ -203,6 +225,23 @@ export interface CrateStatePayload {
 export interface CrateResultPayload {
   crateId: string;
   itemType: string | null;
+}
+
+export interface GrenadeStatePayload {
+  grenadeId: string;
+  sectionId: string;
+  /** Where it left the hand. */
+  origin: Vector3Payload;
+  localPosition: Vector3Payload;
+  state: GrenadeState;
+}
+
+export interface TraderStatePayload {
+  sectionId: string;
+  localPosition: Vector3Payload;
+  offers: { itemType: SupplyType; price: number }[];
+  /** Null for a player without a wallet. */
+  coins: number | null;
 }
 
 export interface WorldSoundPayload {
@@ -281,6 +320,8 @@ export interface ServerEventPayloadMap {
   "item.state": ItemStatePayload;
   "crate.state": CrateStatePayload;
   "crate.result": CrateResultPayload;
+  "grenade.state": GrenadeStatePayload;
+  "trader.state": TraderStatePayload;
   "door.state": DoorStatePayload;
   "elevator.state": ElevatorStatePayload;
   "inventory.changed": InventoryChangedPayload;

@@ -1,6 +1,7 @@
+import type { SupplyType } from "../world/types";
 import { requestJson } from "./lobbyApi";
 
-export type ShopItemType = "Battery" | "Water";
+export type ShopItemType = SupplyType;
 
 /** The session cookie identifies the player; the page never sees it. */
 export interface Profile {
@@ -8,6 +9,7 @@ export interface Profile {
   coins: number;
   batteries: number;
   water: number;
+  grenades: number;
   score: number;
   escapes: number;
   catches: number;

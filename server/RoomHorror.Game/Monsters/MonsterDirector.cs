@@ -194,6 +194,7 @@ public sealed class MonsterDirector
             if (monster.State != MonsterState.Blinded)
             {
                 Enter(monster, MonsterState.Blinded);
+                monster.IsFleeing = false; // A scared monster chooses its way out again afterwards.
             }
 
             return;

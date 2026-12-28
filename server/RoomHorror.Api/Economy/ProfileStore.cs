@@ -13,6 +13,7 @@ public sealed class ProfileStore
 {
     public const string BatteryItemType = "Battery";
     public const string WaterItemType = "Water";
+    public const string GrenadeItemType = "Grenade";
     public const int MaxNameLength = 16;
     private const int MinNameLength = 2;
     private const int MaxLedgerEntries = 200;
@@ -93,35 +94,49 @@ public sealed class ProfileStore
         return Update(profileId, profile => profile with { Name = trimmed });
     }
 
+    /// <summary>Everything that is sold, with its price; the same in the lobby and at a trader.</summary>
+    public static IReadOnlyList<(string ItemType, int Price)> PriceList(EconomyConfig config) =>
+    [
+        (BatteryItemType, config.BatteryPrice), (WaterItemType, config.WaterPrice), (GrenadeItemType, config.GrenadePrice)
+    ];
+
+    /// <summary>One item of a kind.</summary>
+    public static Supplies OneOf(string itemType) => itemType switch
+    {
+        BatteryItemType => new Supplies(1, 0),
+        WaterItemType => new Supplies(0, 1),
+        GrenadeItemType => new Supplies(0, 0, 1),
+        _ => throw new EconomyException("This is not for sale.")
+    };
+
+    /// <summary>Pays for an item which the player gets at once, in a match. A repeated operation ID costs nothing.</summary>
+    public PlayerProfile PayTrader(string profileId, string operationId, string itemType)
+    {
+        _ = OneOf(itemType);
+        return Update(profileId, profile => Pay(profile, $"trader:{operationId}", itemType));
+    }
+
     /// <summary>Buys one item. A repeated operation ID returns the current profile and costs nothing.</summary>
     public PlayerProfile Buy(string profileId, string operationId, string itemType)
     {
-        (int price, Supplies item) = itemType switch
-        {
-            BatteryItemType => (_config.BatteryPrice, new Supplies(1, 0)),
-            WaterItemType => (_config.WaterPrice, new Supplies(0, 1)),
-            _ => throw new EconomyException("The shop does not sell this.")
-        };
+        Supplies item = OneOf(itemType);
         string entryId = $"purchase:{operationId}";
         return Update(profileId, profile =>
         {
-            if (HasEntry(profile, entryId))
+            PlayerProfile paid = Pay(profile, entryId, itemType);
+            if (ReferenceEquals(paid, profile))
             {
                 return profile;
             }
 
-            if (profile.Coins < price)
-            {
-                throw new EconomyException("Not enough coins. Escape or catch somebody to earn more.");
-            }
-
+            // Only the bought kind can exceed the limit: the others may be above it after an escape.
             Supplies stash = profile.Stash + item;
-            if ((item.Batteries > 0 && stash.Batteries > _config.StashLimit) || (item.Water > 0 && stash.Water > _config.StashLimit))
+            if ((item.Batteries * stash.Batteries) + (item.Water * stash.Water) + (item.Grenades * stash.Grenades) > _config.StashLimit)
             {
                 throw new EconomyException($"You cannot store more than {_config.StashLimit} of these.");
             }
 
-            return AddEntry(profile with { Stash = stash }, entryId, $"Bought {itemType}", -price);
+            return paid with { Stash = stash };
         });
     }
 
@@ -136,7 +151,7 @@ public sealed class ProfileStore
                 return profile;
             }
 
-            Supplies taken = Supplies.Min(profile.Stash, new Supplies(maxOfEachKind, maxOfEachKind));
+            Supplies taken = Supplies.Min(profile.Stash, new Supplies(maxOfEachKind, maxOfEachKind, maxOfEachKind));
             return profile with { Stash = profile.Stash - taken, TakenToMatches = profile.TakenToMatches.Add(matchId, taken) };
         });
         return updated.TakenToMatches[matchId];
@@ -172,6 +187,20 @@ public sealed class ProfileStore
         .ThenByDescending(profile => profile.Escapes)
         .ThenBy(profile => profile.CreatedAtUtc)
         .ToArray();
+
+    /// <summary>Takes the price from the wallet; returns the same profile when it has already been paid.</summary>
+    private PlayerProfile Pay(PlayerProfile profile, string entryId, string itemType)
+    {
+        if (HasEntry(profile, entryId))
+        {
+            return profile;
+        }
+
+        int price = PriceList(_config).Single(offer => offer.ItemType == itemType).Price;
+        return profile.Coins < price
+            ? throw new EconomyException("Not enough coins. Escape or catch somebody to earn more.")
+            : AddEntry(profile, entryId, $"Bought {itemType}", -price);
+    }
 
     private static bool HasEntry(PlayerProfile profile, string entryId) => profile.Ledger.Any(entry => entry.Id == entryId);
 

@@ -14,6 +14,7 @@ import {
 import { AudioManager } from "./audio/AudioManager";
 import { selectDefaultQuality } from "./engine/QualityProfiles";
 import { Renderer } from "./engine/Renderer";
+import { BatonView } from "./gameplay/BatonView";
 import { CharacterController } from "./gameplay/CharacterController";
 import { INTERACTION_DISTANCE, MAX_STAMINA, isAtStreetExit, isInsideElevator } from "./gameplay/movement";
 import { RemoteCharacters } from "./gameplay/RemoteCharacters";
@@ -23,20 +24,30 @@ import { TouchControls } from "./input/TouchControls";
 import { createRoom, getRoomSummary, joinRoom, realtimeUrl } from "./network/lobbyApi";
 import type { RoomJoinResponse } from "./network/lobbyApi";
 import { ClientCommand, ServerEvent } from "./network/messages";
+import type { TraderStatePayload } from "./network/messages";
 import { NetworkSession } from "./network/NetworkSession";
 import { HUD } from "./ui/HUD";
 import { Lobby } from "./ui/Lobby";
 import { MatchOverlay } from "./ui/MatchOverlay";
 import { CrateViews } from "./world/CrateViews";
 import { DoorPortals, positionThroughDoor } from "./world/DoorPortals";
+import { GrenadeViews } from "./world/GrenadeViews";
 import { ItemViews } from "./world/ItemViews";
 import { SectionManager } from "./world/SectionManager";
-import type { DoorEndpointView, MatchState, PlayerRole, PlayerStatus } from "./world/types";
+import { findNearestInView } from "./world/viewTargets";
+import type { DoorEndpointView, MatchState, PlayerRole, PlayerStatus, SupplyType } from "./world/types";
 
 const ROSTER_POLL_MILLISECONDS = 2000;
 const ELEVATOR_DOORS = { x: 0, z: -17 };
 /** The doors need this long to close, and only then does the cabin start. */
 const RIDE_START_SECONDS = 1;
+/** Matches Trader.Reach on the server. */
+const TRADER_REACH = 2.2;
+const BUY_ACTIONS = ["buy1", "buy2", "buy3"] as const;
+const SUPPLY_NAMES: Record<SupplyType, string> = { Battery: "Battery", Water: "Water", Grenade: "Flashbang" };
+/** An explosion blinds completely; the sight comes back during the last part. */
+const FLASH_FADE_SECONDS = 1.6;
+const FROZEN_GLARE = 0.55;
 const RIDE_SHAKE = 0.007;
 const FLASHLIGHT_INTENSITY = 16;
 /** Matches FlashlightDimCharge on the server: below it the light gets weaker. */
@@ -121,6 +132,9 @@ function bootstrap(): void {
   const characters = new RemoteCharacters(scene);
   const items = new ItemViews(scene);
   const crates = new CrateViews(scene);
+  const grenades = new GrenadeViews(scene);
+  const baton = new BatonView(camera);
+  const traders = new Map<string, TraderStatePayload>();
   const portals = new DoorPortals();
   const audio = new AudioManager();
   const floorByElevator = new Map<string, number>();
@@ -135,6 +149,9 @@ function bootstrap(): void {
   let hasFuse = false;
   let batteries = 0;
   let water = 0;
+  let grenadeCount = 0;
+  let stunCharges = 0;
+  let flashedSeconds = 0;
   let flashlightCharge = 100;
   let flashlightOn = false;
   let earnedCoins = 0;
@@ -157,6 +174,7 @@ function bootstrap(): void {
     characters.show(sectionId);
     items.show(sectionId);
     crates.show(sectionId);
+    grenades.show(sectionId);
   };
 
   const lobby = new Lobby(requiredElement<HTMLDivElement>("lobby"), {
@@ -190,6 +208,10 @@ function bootstrap(): void {
     sections.clear();
     items.clear();
     crates.clear();
+    grenades.clear();
+    traders.clear();
+    grenadeCount = 0;
+    flashedSeconds = 0;
     hasFuse = false;
     batteries = 0;
     water = 0;
@@ -310,9 +332,18 @@ function bootstrap(): void {
     const { itemType } = message.payload;
     audio.searchBox();
     showNotice(itemType === "Battery"
-      ? "A battery for the flashlight."
-      : itemType === "Water" ? "A bottle of water. It helps to catch your breath." : "Nothing but old newspapers.", 3);
+      ? "A battery for the flashlight or the baton."
+      : itemType === "Water" ? "A bottle of water. It helps to catch your breath."
+        : itemType === "Grenade" ? "A flashbang. Throw it or set it as a trap, but keep away from it."
+          : "Nothing but old newspapers.", 3);
   });
+  network.on(ServerEvent.GrenadeState, (message) => {
+    const { sectionId, localPosition } = message.payload;
+    if (grenades.apply(message.payload) && sectionId === controller.sectionId) {
+      audio.explosion(localPosition);
+    }
+  });
+  network.on(ServerEvent.TraderState, (message) => traders.set(message.payload.sectionId, message.payload));
   network.on(ServerEvent.InventoryChanged, (message) => {
     if (message.payload.playerId !== joinedRoom?.playerId) {
       return;
@@ -328,6 +359,7 @@ function bootstrap(): void {
     }
     batteries = countOf("Battery");
     water = countOf("Water");
+    grenadeCount = countOf("Grenade");
     const hadFuse = hasFuse;
     hasFuse = countOf("Fuse") > 0;
     if (hasFuse && !hadFuse) {
@@ -345,7 +377,15 @@ function bootstrap(): void {
         ? "Someone took a fuse. All doors are closing! Hold E at a door to keep it open."
         : "Someone took a fuse. All doors are closing!", 5);
     } else if (message.payload.sectionId === controller.sectionId) {
-      audio.knock(message.payload.localPosition);
+      const { sound, sectionId, localPosition } = message.payload;
+      if (sound === "StunHit" || sound === "StunMiss") {
+        audio.stunBaton(localPosition, sound === "StunHit");
+        characters.strikeAt(sectionId, localPosition);
+      } else if (sound === "PurchaseMade") {
+        audio.purchase(localPosition);
+      } else {
+        audio.knock(localPosition);
+      }
     }
   });
   network.on(ServerEvent.PlayerRoleChanged, (message) => {
@@ -401,7 +441,15 @@ function bootstrap(): void {
   network.on(ServerEvent.PlayerState, (message) => {
     if (message.payload.playerId === joinedRoom?.playerId) {
       humansRemaining = message.payload.humansRemaining;
-      overlay.setGlare(message.payload.blindedSeconds);
+      if (message.payload.flashedSeconds > flashedSeconds + 0.5) {
+        audio.deafen(message.payload.flashedSeconds);
+      }
+      flashedSeconds = message.payload.flashedSeconds;
+      stunCharges = message.payload.stunCharges;
+      overlay.setGlare(Math.max(
+        Math.min(1, flashedSeconds / FLASH_FADE_SECONDS),
+        message.payload.blindedSeconds > 0 ? FROZEN_GLARE : 0,
+      ));
       isFrozen = message.payload.blindedSeconds > 0;
       frightenedSeconds = message.payload.frightenedSeconds;
       controller.reconcile(message.payload, sections.movementWorld());
@@ -464,7 +512,7 @@ function bootstrap(): void {
   };
 
   const drawOnce = (): void => renderer.renderTo(new FramebufferTexture(1, 1), new Vector4(0, 0, 1, 1), scene, camera);
-  characters.warmUp(() => sections.warmUp(drawOnce));
+  grenades.warmUp(() => characters.warmUp(() => sections.warmUp(drawOnce)));
 
   renderer.start(scene, camera, ({ deltaSeconds }) => {
     const snapshot = input.consumeSnapshot();
@@ -476,6 +524,7 @@ function bootstrap(): void {
     let atStreetExit = false;
     let targetItemId: string | null = null;
     let targetCrateId: string | null = null;
+    let trader: TraderStatePayload | null = null;
     camera.getWorldDirection(viewDirection);
 
     if (isPlaying) {
@@ -516,6 +565,46 @@ function bootstrap(): void {
           network.sendCommand(ClientCommand.CrateOpen, { crateId: targetCrateId });
         }
       }
+      const localTrader = role === "Human" ? traders.get(controller.sectionId) : undefined;
+      if (localTrader !== undefined && targetCrateId === null && targetItemId === null) {
+        trader = findNearestInView([[localTrader, localTrader.localPosition]], controller.position, viewDirection, TRADER_REACH);
+      }
+      if (trader !== null) {
+        targetDoor = null;
+        for (const [index, action] of BUY_ACTIONS.entries()) {
+          const offer = trader.offers[index];
+          if (offer !== undefined && snapshot.actions.has(action)) {
+            network.sendCommand(ClientCommand.TraderBuy, { itemType: offer.itemType });
+          }
+        }
+      }
+      if (role === "Human") {
+        if (snapshot.actions.has("strike")) {
+          if (stunCharges === 0) {
+            showNotice(batteries > 0 ? "The stun baton is dead. Load a battery into it." : "The stun baton is dead. Search the boxes for batteries.");
+          } else {
+            network.sendCommand(ClientCommand.StunStrike, {});
+            baton.strike(characters.monstersIn(controller.sectionId)
+              .some((monster) => monster.position.distanceTo(controller.position) < 2));
+          }
+        }
+        if (snapshot.actions.has("loadBaton")) {
+          if (batteries > 0) {
+            network.sendCommand(ClientCommand.ItemUse, { itemId: "Baton" });
+          } else {
+            showNotice("No batteries. Search the boxes.");
+          }
+        }
+        for (const [action, mode] of [["throwGrenade", "throw"], ["setTrap", "trap"]] as const) {
+          if (snapshot.actions.has(action)) {
+            if (grenadeCount > 0) {
+              network.sendCommand(ClientCommand.GrenadeUse, { mode });
+            } else {
+              showNotice("No flashbangs. Traders on every fifth floor sell them.");
+            }
+          }
+        }
+      }
       handleDoorInput(snapshot, targetDoor);
       if (role === "Human" && snapshot.batteryPressed) {
         if (batteries > 0) {
@@ -546,6 +635,15 @@ function bootstrap(): void {
     // The lamp is only dimmed to zero: hiding a light would rebuild every shader.
     flashlight.intensity = !flashlightOn ? 0 : FLASHLIGHT_INTENSITY * Math.max(0.15, Math.min(1, flashlightCharge / FLASHLIGHT_DIM_CHARGE));
     touchControls.setSupplies(batteries, water);
+    touchControls.setActionVisible("strike", role === "Human");
+    touchControls.setActionVisible("loadBaton", role === "Human" && batteries > 0 && stunCharges === 0);
+    touchControls.setActionVisible("throwGrenade", role === "Human" && grenadeCount > 0);
+    touchControls.setActionVisible("setTrap", role === "Human" && grenadeCount > 0);
+    for (const [index, action] of BUY_ACTIONS.entries()) {
+      const offer = trader?.offers[index];
+      touchControls.setActionVisible(action, offer !== undefined, offer && `${SUPPLY_NAMES[offer.itemType]} ${offer.price}`);
+    }
+    baton.update(deltaSeconds);
     touchControls.setElevatorVisible(insideElevator && !isRiding);
     rideSeconds = isRiding ? rideSeconds + deltaSeconds : 0;
     if (isRiding) {
@@ -554,6 +652,7 @@ function bootstrap(): void {
     sections.update(deltaSeconds);
     characters.update(deltaSeconds);
     items.update(deltaSeconds);
+    grenades.update(deltaSeconds);
     for (const sectionId of characters.occupiedSections) {
       sections.refreshShadows(sectionId);
     }
@@ -577,11 +676,15 @@ function bootstrap(): void {
     }
     let interactionPrompt = notice;
     if (isFrozen) {
-      interactionPrompt = "The light has frozen you";
+      interactionPrompt = "You cannot move";
     } else if (frightenedSeconds > 0) {
-      interactionPrompt = `The light burns. You cannot catch for ${Math.ceil(frightenedSeconds)} s`;
+      interactionPrompt = `The flash has scared you. You cannot catch for ${Math.ceil(frightenedSeconds)} s`;
     } else if (interactionPrompt === "" && atStreetExit) {
       interactionPrompt = `${snapshot.touchActive ? "INTERACT" : "E"} · Run outside`;
+    } else if (interactionPrompt === "" && trader !== null) {
+      const offers = trader.offers.map((offer, index) =>
+        `${snapshot.touchActive ? "" : `${index + 1} `}${SUPPLY_NAMES[offer.itemType]} ${offer.price}`).join(" · ");
+      interactionPrompt = trader.coins === null ? "The trader only deals with people who have a wallet" : `${offers} — you have ${trader.coins} coins`;
     } else if (interactionPrompt === "" && targetItemId !== null) {
       interactionPrompt = `${snapshot.touchActive ? "INTERACT" : "E"} · Take the fuse`;
     } else if (interactionPrompt === "" && targetCrateId !== null) {
@@ -617,6 +720,8 @@ function bootstrap(): void {
       hasFuse,
       batteries,
       water,
+      grenades: grenadeCount,
+      stunCharges,
       roomCode: joinedRoom?.roomCode ?? "",
     });
   });
@@ -641,6 +746,8 @@ function bootstrap(): void {
     characters.dispose();
     items.dispose();
     crates.dispose();
+    grenades.dispose();
+    baton.dispose();
     portals.dispose();
     sections.dispose();
     hud.dispose();

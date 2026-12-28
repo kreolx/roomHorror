@@ -45,8 +45,17 @@ internal sealed class PlayerSession(string playerId, PlayerRole role, GameBalanc
 
     /// <summary>The elevator fuse the player carries; there is room for only one.</summary>
     public string? CarriedFuseId { get; set; }
-    public int Batteries { get; set; }
-    public int Water { get; set; }
+    /// <summary>The consumables in the bag.</summary>
+    public Supplies Bag { get; set; }
+
+    /// <summary>The strikes left in the stun baton.</summary>
+    public int StunCharges { get; set; } = balance.StunChargesAtStart;
+
+    /// <summary>The time until the baton can strike again.</summary>
+    public float StunCooldown { get; set; }
+
+    /// <summary>How long a flashbang still blinds and deafens the player.</summary>
+    public float FlashedSeconds { get; set; }
     public long InventoryRevision { get; set; }
     public IPlayerConnection? Connection { get; set; }
 

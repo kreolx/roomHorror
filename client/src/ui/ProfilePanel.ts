@@ -4,8 +4,9 @@ import { buy, getLeaderboard, getShop, openProfile, renameProfile } from "../net
 import type { LeaderboardRow, Profile, Shop, ShopItemType } from "../network/profileApi";
 
 const ITEM_TEXT: Record<ShopItemType, { name: string; effect: string }> = {
-  Battery: { name: "Battery", effect: "Half a charge of the flashlight" },
+  Battery: { name: "Battery", effect: "Half a flashlight charge or one baton strike" },
   Water: { name: "Water", effect: "Restores stamina at once" },
+  Grenade: { name: "Flashbang", effect: "Scares monsters, blinds everybody" },
 };
 
 /** The left side of the lobby: name and wallet, the shop and the leaderboard. All numbers come from the server. */
@@ -159,8 +160,10 @@ export class ProfilePanel {
   }
 
   private showOwned(): void {
+    const { batteries = 0, water = 0, grenades = 0 } = this.profile ?? {};
+    const counts: Record<ShopItemType, number> = { Battery: batteries, Water: water, Grenade: grenades };
     for (const [itemType, element] of this.owned) {
-      element.textContent = `You have ${(itemType === "Battery" ? this.profile?.batteries : this.profile?.water) ?? 0}`;
+      element.textContent = `You have ${counts[itemType]}`;
     }
   }
 

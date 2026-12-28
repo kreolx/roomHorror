@@ -7,7 +7,7 @@ public sealed record RenameRequest(string? Name);
 
 public sealed record PurchaseRequest(Guid OperationId, string? ItemType);
 
-public sealed record ProfileResponse(string Name, int Coins, int Batteries, int Water, int Score, int Escapes, int Catches);
+public sealed record ProfileResponse(string Name, int Coins, int Batteries, int Water, int Grenades, int Score, int Escapes, int Catches);
 
 public sealed record ShopItemResponse(string ItemType, int Price);
 
@@ -46,10 +46,7 @@ public static class ProfileEndpoints
             WithProfile(context, profiles, profile => profiles.Rename(profile.Id, request.Name)));
 
         app.MapGet("/api/shop", (ProfileStore profiles, GameBalanceConfig balance) => Results.Ok(new ShopResponse(
-            [
-                new ShopItemResponse(ProfileStore.BatteryItemType, profiles.Config.BatteryPrice),
-                new ShopItemResponse(ProfileStore.WaterItemType, profiles.Config.WaterPrice)
-            ],
+            ProfileStore.PriceList(profiles.Config).Select(offer => new ShopItemResponse(offer.ItemType, offer.Price)).ToArray(),
             balance.MaxSupplies)));
 
         app.MapPost("/api/shop/purchases", (PurchaseRequest request, HttpContext context, ProfileStore profiles) =>
@@ -95,5 +92,5 @@ public static class ProfileEndpoints
     }
 
     private static ProfileResponse ToResponse(PlayerProfile profile) => new(
-        profile.Name, profile.Coins, profile.Stash.Batteries, profile.Stash.Water, profile.Score, profile.Escapes, profile.Catches);
+        profile.Name, profile.Coins, profile.Stash.Batteries, profile.Stash.Water, profile.Stash.Grenades, profile.Score, profile.Escapes, profile.Catches);
 }

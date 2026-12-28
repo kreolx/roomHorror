@@ -16,6 +16,8 @@ export interface HUDState {
   readonly hasFuse: boolean;
   readonly batteries: number;
   readonly water: number;
+  readonly grenades: number;
+  readonly stunCharges: number;
 }
 
 export class HUD {
@@ -35,6 +37,9 @@ export class HUD {
   private readonly supplies: HTMLDivElement;
   private readonly batteriesValue: HTMLSpanElement;
   private readonly waterValue: HTMLSpanElement;
+  private readonly grenadesValue: HTMLSpanElement;
+  private readonly baton: HTMLDivElement;
+  private readonly batonValue: HTMLSpanElement;
 
   public constructor(private readonly root: HTMLElement) {
     this.root.innerHTML = `
@@ -56,12 +61,16 @@ export class HUD {
         <div class="hud-flashlight">
           <div class="hud-meter-label"><span>Flashlight</span><span class="hud-flashlight-value">100% · OFF</span></div>
         </div>
+        <div class="hud-baton">
+          <div class="hud-meter-label"><span>Stun baton</span><span class="hud-baton-value"></span></div>
+        </div>
         <div class="hud-fuse">
           <div class="hud-meter-label"><span>Elevator fuse</span><span class="hud-fuse-value">NONE</span></div>
         </div>
         <div class="hud-supplies">
           <div class="hud-meter-label"><span>Batteries</span><span class="hud-batteries-value">0</span></div>
           <div class="hud-meter-label"><span>Water</span><span class="hud-water-value">0</span></div>
+          <div class="hud-meter-label"><span>Flashbangs</span><span class="hud-grenades-value">0</span></div>
         </div>
       </div>
     `;
@@ -79,6 +88,9 @@ export class HUD {
     this.supplies = this.required<HTMLDivElement>(".hud-supplies");
     this.batteriesValue = this.required<HTMLSpanElement>(".hud-batteries-value");
     this.waterValue = this.required<HTMLSpanElement>(".hud-water-value");
+    this.grenadesValue = this.required<HTMLSpanElement>(".hud-grenades-value");
+    this.baton = this.required<HTMLDivElement>(".hud-baton");
+    this.batonValue = this.required<HTMLSpanElement>(".hud-baton-value");
     this.roomCode = this.required<HTMLElement>(".hud-room-code");
     this.objective = this.required<HTMLDivElement>(".hud-objective");
   }
@@ -98,12 +110,18 @@ export class HUD {
     this.supplies.hidden = !state.hasFlashlight;
     this.batteriesValue.textContent = supplyText(state.batteries, "R", state.touchActive);
     this.waterValue.textContent = supplyText(state.water, "Q", state.touchActive);
+    this.grenadesValue.textContent = supplyText(state.grenades, "G / X", state.touchActive);
+    this.baton.hidden = !state.hasFlashlight;
+    this.baton.classList.toggle("is-low", state.stunCharges === 0);
+    this.batonValue.textContent = state.stunCharges === 0
+      ? state.touchActive ? "EMPTY" : "EMPTY · T"
+      : "▮".repeat(state.stunCharges);
     const gameInputActive = state.pointerLocked || state.touchActive;
     this.crosshair.style.opacity = gameInputActive ? "0.85" : "0.35";
     this.help.textContent = state.touchActive
       ? "Left stick: move · Drag right side: look"
       : state.pointerLocked
-        ? "WASD move · Shift sprint · E interact · F flashlight (monsters freeze in it) · R battery · Q water · ↑↓ elevator · Esc release"
+        ? "WASD move · Shift sprint · E interact · F flashlight · Click: stun baton · R / T battery into flashlight / baton · Q water · G throw flashbang · X set it as a trap · ↑↓ elevator · Esc release"
         : "Click the scene to capture mouse · WASD move · Shift sprint · E interact · F flashlight";
   }
 
