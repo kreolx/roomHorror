@@ -1,4 +1,5 @@
 import type { RoomJoinResponse, RoomPlayerSummary } from "../network/lobbyApi";
+import { ProfilePanel } from "./ProfilePanel";
 import type { MatchState, PlayerRole } from "../world/types";
 
 export type LobbyRole = PlayerRole;
@@ -21,6 +22,8 @@ export class Lobby {
   private readonly joinedCode: HTMLElement;
   private readonly playerList: HTMLUListElement;
   private readonly status: HTMLParagraphElement;
+  private readonly profile: ProfilePanel;
+  private readonly profileLoaded: Promise<void>;
   private busy = false;
   private ready = false;
   private visible = true;
@@ -53,6 +56,8 @@ export class Lobby {
         <p class="lobby-note" role="status" aria-live="polite">Create a room or join with a code.</p>
       </div>
     `;
+    this.profile = new ProfilePanel(this.root);
+    this.profileLoaded = this.profile.refresh();
     this.panel = this.required<HTMLDivElement>(".lobby-panel");
     this.roomCodeInput = this.required<HTMLInputElement>("#room-code");
     this.startFloorInput = this.required<HTMLInputElement>("#start-floor");
@@ -107,7 +112,8 @@ export class Lobby {
   public showPlayers(players: readonly RoomPlayerSummary[], localPlayerId: string, ownerId: string): void {
     const items = players.map((player, index) => {
       const item = document.createElement("li");
-      const name = player.playerId === localPlayerId ? "You" : `Player ${index + 1}`;
+      const publicName = player.name ?? `Player ${index + 1}`;
+      const name = player.playerId === localPlayerId ? `${publicName} (you)` : publicName;
       const owner = player.playerId === ownerId ? " · host" : "";
       item.textContent = `${player.isReady ? "✓" : "…"} ${name} · ${player.role}${owner}`;
       return item;
@@ -119,6 +125,9 @@ export class Lobby {
   /** Follows the server state; null means that no room is joined. */
   public setMatchState(state: MatchState | null): void {
     const isNewRoom = state === "Waiting" && this.matchState !== "Waiting";
+    if (state === null && this.matchState !== null) {
+      void this.profile.refresh(); // The match may have brought coins and items.
+    }
     this.matchState = state;
     if (state === null) {
       this.setReady(false);
@@ -158,6 +167,7 @@ export class Lobby {
 
   public dispose(): void {
     this.abortController.abort();
+    this.profile.dispose();
     this.root.replaceChildren();
   }
 
@@ -169,6 +179,8 @@ export class Lobby {
     this.setStatus("Contacting the server…");
     this.updateButtons();
     try {
+      // On the very first visit the profile is created now; without it the player would have no wallet in the room.
+      await this.profileLoaded;
       const join = await operation();
       this.roomCodeInput.value = join.roomCode;
       this.joinedCode.textContent = join.roomCode;
@@ -199,7 +211,9 @@ export class Lobby {
   private updateVisibility(): void {
     this.joinedInfo.hidden = this.matchState !== "Waiting";
     this.readyButton.hidden = this.matchState !== "Waiting";
-    this.panel.hidden = !this.visible || this.matchState === "Running" || this.matchState === "Finished";
+    const isHidden = !this.visible || this.matchState === "Running" || this.matchState === "Finished";
+    this.panel.hidden = isHidden;
+    this.profile.setVisible(!isHidden);
   }
 
   private required<T extends Element>(selector: string): T {

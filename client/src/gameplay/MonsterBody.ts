@@ -20,6 +20,7 @@ export class MonsterBody {
   private readonly torso = new Group();
   private readonly head = new Group();
   private readonly arms: Group[] = [];
+  private readonly elbows: Group[] = [];
   private readonly legs: Group[] = [];
   private readonly eyes: Mesh[] = [];
   private readonly mouth: Mesh;
@@ -43,8 +44,12 @@ export class MonsterBody {
       const arm = new Group();
       arm.position.set(side * 0.27, 0.72, 0);
       add(arm, geometry.box, materials.body, [0.08, 0.6, 0.08], [0, -0.3, 0]);
-      add(arm, geometry.box, materials.skin, [0.06, 0.55, 0.06], [0, -0.85, -0.02]);
-      add(arm, geometry.box, materials.skin, [0.1, 0.2, 0.03], [0, -1.2, -0.04]);
+      const elbow = new Group();
+      elbow.position.y = -0.58;
+      add(elbow, geometry.box, materials.skin, [0.06, 0.55, 0.06], [0, -0.27, -0.02]);
+      add(elbow, geometry.box, materials.skin, [0.1, 0.2, 0.03], [0, -0.62, -0.04]);
+      arm.add(elbow);
+      this.elbows.push(elbow);
       this.torso.add(arm);
       this.arms.push(arm);
 
@@ -72,15 +77,25 @@ export class MonsterBody {
       if (isChasing) {
         raise = 1.35 + Math.sin(this.time * 9 + index * 2) * 0.12;
       } else if (isBlinded) {
-        raise = 2.5;
+        raise = 1.05;
       }
       arm.rotation.x += (raise - arm.rotation.x) * Math.min(1, deltaSeconds * 10);
-      arm.rotation.z = isBlinded ? -side * 0.35 : side * 0.06;
+      // In the light it hides its face behind the forearms.
+      const elbow = this.elbows[index];
+      if (elbow !== undefined) {
+        elbow.rotation.x += ((isBlinded ? 1.95 : 0) - elbow.rotation.x) * Math.min(1, deltaSeconds * 14);
+      }
+      const spread = isBlinded ? -side * 0.3 : side * 0.06;
+      arm.rotation.z += (spread - arm.rotation.z) * Math.min(1, deltaSeconds * 14);
     });
 
+    // Frozen in the light it shrinks back and only trembles.
+    this.torso.rotation.x += ((isBlinded ? 0.14 : -0.22) - this.torso.rotation.x) * Math.min(1, deltaSeconds * 14);
+    this.torso.position.x = isBlinded ? Math.sin(this.time * 61) * 0.008 : 0;
+
     // A rare twitch is more unpleasant than a constant one.
-    const twitch = Math.sin(this.time * 1.7) > 0.93 || isBlinded ? Math.sin(this.time * 47) * 0.16 : 0;
-    this.head.rotation.z = 0.22 * Math.sin(this.time * 0.6) + twitch;
+    const twitch = Math.sin(this.time * 1.7) > 0.93 || isBlinded ? Math.sin(this.time * 47) * (isBlinded ? 0.05 : 0.16) : 0;
+    this.head.rotation.z = (isBlinded ? 0 : 0.22 * Math.sin(this.time * 0.6)) + twitch;
     this.mouth.scale.y = isChasing || isBlinded ? 0.15 : 0.03;
     for (const eye of this.eyes) {
       eye.visible = !isBlinded;

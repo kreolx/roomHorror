@@ -238,7 +238,9 @@ export class CorridorInterior {
         part.position.set(side * FACE, 0, doorZ(index) + DOOR_SPACING / 2);
         part.rotation.y = -side * Math.PI / 2;
         group.add(part);
-        switch (index === 0 && side === 1 ? 0 : choice % 9) {
+        // The server puts boxes on the floor here (CrateService), so only flat things may hang above them.
+        const isBoxPlace = index % 3 === 1;
+        switch (isBoxPlace ? pick([0, 1, 4, 7], choice >>> 3) : index === 0 && side === 1 ? 0 : choice % 9) {
           case 0:
             this.addMailboxes(part);
             break;

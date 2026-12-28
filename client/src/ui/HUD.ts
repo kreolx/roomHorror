@@ -12,6 +12,8 @@ export interface HUDState {
   readonly objective: string;
   readonly hasFlashlight: boolean;
   readonly hasFuse: boolean;
+  readonly batteries: number;
+  readonly water: number;
 }
 
 export class HUD {
@@ -27,6 +29,9 @@ export class HUD {
   private readonly objective: HTMLDivElement;
   private readonly fuse: HTMLDivElement;
   private readonly fuseValue: HTMLSpanElement;
+  private readonly supplies: HTMLDivElement;
+  private readonly batteriesValue: HTMLSpanElement;
+  private readonly waterValue: HTMLSpanElement;
 
   public constructor(private readonly root: HTMLElement) {
     this.root.innerHTML = `
@@ -50,6 +55,10 @@ export class HUD {
         <div class="hud-fuse">
           <div class="hud-meter-label"><span>Elevator fuse</span><span class="hud-fuse-value">NONE</span></div>
         </div>
+        <div class="hud-supplies">
+          <div class="hud-meter-label"><span>Batteries</span><span class="hud-batteries-value">0</span></div>
+          <div class="hud-meter-label"><span>Water</span><span class="hud-water-value">0</span></div>
+        </div>
       </div>
     `;
     this.crosshair = this.required<HTMLDivElement>(".hud-crosshair");
@@ -63,6 +72,9 @@ export class HUD {
     this.help = this.required<HTMLDivElement>(".hud-help");
     this.fuse = this.required<HTMLDivElement>(".hud-fuse");
     this.fuseValue = this.required<HTMLSpanElement>(".hud-fuse-value");
+    this.supplies = this.required<HTMLDivElement>(".hud-supplies");
+    this.batteriesValue = this.required<HTMLSpanElement>(".hud-batteries-value");
+    this.waterValue = this.required<HTMLSpanElement>(".hud-water-value");
     this.objective = this.required<HTMLDivElement>(".hud-objective");
   }
 
@@ -77,12 +89,15 @@ export class HUD {
     this.fuse.hidden = !state.hasFlashlight; // Humans carry both, monsters neither.
     this.fuse.classList.toggle("is-ready", state.hasFuse);
     this.fuseValue.textContent = state.hasFuse ? "READY" : "NONE";
+    this.supplies.hidden = !state.hasFlashlight;
+    this.batteriesValue.textContent = supplyText(state.batteries, "R", state.touchActive);
+    this.waterValue.textContent = supplyText(state.water, "Q", state.touchActive);
     const gameInputActive = state.pointerLocked || state.touchActive;
     this.crosshair.style.opacity = gameInputActive ? "0.85" : "0.35";
     this.help.textContent = state.touchActive
       ? "Left stick: move · Drag right side: look"
       : state.pointerLocked
-        ? "WASD move · Shift sprint · E interact · F flashlight (aim at its face) · ↑↓ elevator · Esc release"
+        ? "WASD move · Shift sprint · E interact · F flashlight (monsters freeze in it) · R battery · Q water · ↑↓ elevator · Esc release"
         : "Click the scene to capture mouse · WASD move · Shift sprint · E interact · F flashlight";
   }
 
@@ -107,7 +122,8 @@ export class HUD {
 
   public setFlashlight(charge: number, enabled: boolean): void {
     const boundedCharge = Math.min(100, Math.max(0, charge));
-    this.flashlightValue.textContent = `${Math.round(boundedCharge)}% · ${enabled ? "ON" : "OFF"}`;
+    this.flashlight.classList.toggle("is-low", boundedCharge < 30);
+    this.flashlightValue.textContent = `${Math.ceil(boundedCharge)}% · ${enabled ? "ON" : "OFF"}`;
     this.flashlight.classList.toggle("is-enabled", enabled);
   }
 
@@ -132,4 +148,8 @@ export class HUD {
     }
     return element;
   }
+}
+
+function supplyText(count: number, key: string, touchActive: boolean): string {
+  return count === 0 || touchActive ? String(count) : `${count} · ${key}`;
 }

@@ -1,5 +1,6 @@
 using System.Numerics;
 using RoomHorror.Api.CommandIdempotency;
+using RoomHorror.Api.Economy;
 using RoomHorror.Api.Protocol;
 using RoomHorror.Game.Core;
 using RoomHorror.Game.Items;
@@ -11,6 +12,8 @@ namespace RoomHorror.Api.Match;
 /// <summary>Builds protocol events and queues them for individual players. It makes no gameplay decisions.</summary>
 internal sealed class MatchEventSender(string matchId, EnvelopeSerializer serializer)
 {
+    public const string BatteryItemType = ProfileStore.BatteryItemType;
+    public const string WaterItemType = ProfileStore.WaterItemType;
     private const string FuseItemType = "Fuse";
     private long _sequence;
 
@@ -32,8 +35,9 @@ internal sealed class MatchEventSender(string matchId, EnvelopeSerializer serial
 
     public void Pong(PlayerSession recipient) => Send(recipient, "pong", new EmptyPayload());
 
-    /// <summary>Sends everything a client needs to show a section: template, doors, items and the elevator.</summary>
-    public void Section(PlayerSession recipient, WorldGraph world, SectionNode section, IEnumerable<FuseItem> items)
+    /// <summary>Sends everything a client needs to show a section: template, doors, items, boxes and the elevator.</summary>
+    public void Section(
+        PlayerSession recipient, WorldGraph world, SectionNode section, IEnumerable<FuseItem> items, IEnumerable<Crate> crates)
     {
         DoorEndpoint[] doors = section.DoorEndpointIds.Select(id => world.Endpoints[id]).ToArray();
         Send(recipient, "world.sectionPrepare", new WorldSectionPreparePayload
@@ -61,6 +65,11 @@ internal sealed class MatchEventSender(string matchId, EnvelopeSerializer serial
         foreach (FuseItem item in items)
         {
             Item(recipient, item, isAvailable: true);
+        }
+
+        foreach (Crate crate in crates)
+        {
+            Crate(recipient, crate);
         }
 
         if (section is CorridorNode corridor)
@@ -106,6 +115,7 @@ internal sealed class MatchEventSender(string matchId, EnvelopeSerializer serial
             SprintExhausted = player.Movement.SprintExhausted,
             Status = player.Status,
             FlashlightOn = player.FlashlightOn,
+            FlashlightCharge = player.FlashlightCharge,
             BlindedSeconds = player.MonsterCondition.BlindRemaining,
             HumansRemaining = humansRemaining
         });
@@ -115,6 +125,9 @@ internal sealed class MatchEventSender(string matchId, EnvelopeSerializer serial
 
     public void PlayerEscaped(PlayerSession recipient, string playerId) =>
         Send(recipient, "player.escaped", new PlayerEscapedPayload { PlayerId = playerId });
+
+    public void RewardGranted(PlayerSession recipient, string reason, int coins) =>
+        Send(recipient, "reward.granted", new RewardGrantedPayload { Reason = reason, Coins = coins });
 
     public void MatchFinished(PlayerSession recipient, string[] escapedPlayerIds) =>
         Send(recipient, "match.finished", new MatchFinishedPayload { EscapedPlayerIds = escapedPlayerIds });
@@ -142,9 +155,33 @@ internal sealed class MatchEventSender(string matchId, EnvelopeSerializer serial
         {
             PlayerId = player.PlayerId,
             Revision = player.InventoryRevision,
-            Items = player.CarriedFuseId is null
-                ? []
-                : [new InventoryItemDto { ItemId = player.CarriedFuseId, ItemType = FuseItemType, Quantity = 1 }]
+            Items = new[]
+            {
+                new InventoryItemDto { ItemId = player.CarriedFuseId ?? "", ItemType = FuseItemType, Quantity = player.CarriedFuseId is null ? 0 : 1 },
+                new InventoryItemDto { ItemId = BatteryItemType, ItemType = BatteryItemType, Quantity = player.Batteries },
+                new InventoryItemDto { ItemId = WaterItemType, ItemType = WaterItemType, Quantity = player.Water }
+            }.Where(item => item.Quantity > 0).ToArray()
+        });
+
+    public void Crate(PlayerSession recipient, Crate crate) =>
+        Send(recipient, "crate.state", new CrateStatePayload
+        {
+            CrateId = crate.Id,
+            SectionId = crate.SectionId,
+            LocalPosition = ToDto(crate.Position),
+            Opened = crate.IsOpened
+        });
+
+    public void CrateResult(PlayerSession recipient, Crate crate) =>
+        Send(recipient, "crate.result", new CrateResultPayload
+        {
+            CrateId = crate.Id,
+            ItemType = crate.Loot switch
+            {
+                CrateLoot.Battery => BatteryItemType,
+                CrateLoot.Water => WaterItemType,
+                _ => null
+            }
         });
 
     public void Snapshot(PlayerSession recipient, IEnumerable<PlayerSession> visiblePlayers, IEnumerable<Monster> visibleMonsters) =>

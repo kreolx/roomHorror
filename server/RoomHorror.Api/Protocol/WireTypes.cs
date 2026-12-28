@@ -222,6 +222,7 @@ public sealed record PlayerStatePayload
     public required bool SprintExhausted { get; init; }
     public required PlayerStatus Status { get; init; }
     public required bool FlashlightOn { get; init; }
+    public required float FlashlightCharge { get; init; }
     public required float BlindedSeconds { get; init; }
     public required int HumansRemaining { get; init; }
 }
@@ -233,6 +234,21 @@ public sealed record ItemStatePayload
     public required string SectionId { get; init; }
     public required Vector3Dto LocalPosition { get; init; }
     public required bool Available { get; init; }
+}
+
+public sealed record CrateStatePayload
+{
+    public required string CrateId { get; init; }
+    public required string SectionId { get; init; }
+    public required Vector3Dto LocalPosition { get; init; }
+    public required bool Opened { get; init; }
+}
+
+/// <summary>What the recipient has found in a box; the item type is null when it was empty.</summary>
+public sealed record CrateResultPayload
+{
+    public required string CrateId { get; init; }
+    public required string? ItemType { get; init; }
 }
 
 public sealed record WorldSoundPayload
@@ -296,6 +312,13 @@ public sealed record PlayerRoleChangedPayload
 {
     public required string PlayerId { get; init; }
     public required PlayerRole Role { get; init; }
+}
+
+/// <summary>Coins the recipient has just earned.</summary>
+public sealed record RewardGrantedPayload
+{
+    public required string Reason { get; init; }
+    public required int Coins { get; init; }
 }
 
 public sealed record PlayerEscapedPayload

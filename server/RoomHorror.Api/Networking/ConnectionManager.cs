@@ -1,3 +1,4 @@
+using RoomHorror.Api.Economy;
 using RoomHorror.Api.Lobby;
 using RoomHorror.Api.Match;
 using RoomHorror.Api.Protocol;
@@ -21,10 +22,17 @@ public sealed class ConnectionManager : IDisposable
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger<ConnectionManager> _logger;
     private readonly GameBalanceConfig _balance;
+    private readonly ProfileStore? _profiles;
     private bool _disposed;
 
-    public ConnectionManager(LobbyManager lobby, EnvelopeSerializer serializer, ILoggerFactory loggerFactory, GameBalanceConfig balance)
+    public ConnectionManager(
+        LobbyManager lobby,
+        EnvelopeSerializer serializer,
+        ILoggerFactory loggerFactory,
+        GameBalanceConfig balance,
+        ProfileStore? profiles = null)
     {
+        _profiles = profiles;
         _balance = balance;
         _lobby = lobby;
         _serializer = serializer;
@@ -47,7 +55,8 @@ public sealed class ConnectionManager : IDisposable
 
             if (!_matches.TryGetValue(room.Code, out MatchOrchestrator? match))
             {
-                match = new MatchOrchestrator(room, _lobby, _serializer, _loggerFactory.CreateLogger<MatchOrchestrator>(), _balance);
+                match = new MatchOrchestrator(
+                    room, _lobby, _serializer, _loggerFactory.CreateLogger<MatchOrchestrator>(), _balance, profiles: _profiles);
                 _matches.Add(room.Code, match);
             }
 

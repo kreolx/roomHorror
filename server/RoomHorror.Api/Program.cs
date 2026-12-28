@@ -1,6 +1,7 @@
 using System.Net.WebSockets;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using RoomHorror.Api.Economy;
 using RoomHorror.Api.Lobby;
 using RoomHorror.Api.Networking;
 using RoomHorror.Api.Protocol;
@@ -23,10 +24,15 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 builder.Services.AddSingleton<EnvelopeSerializer>();
 builder.Services.AddSingleton<LobbyManager>();
 builder.Services.AddSingleton(builder.Configuration.GetSection("GameBalance").Get<GameBalanceConfig>() ?? new GameBalanceConfig());
+string profilesPath = Path.GetFullPath(
+    builder.Configuration["Storage:ProfilesPath"] ?? Path.Combine("data", "profiles.json"), builder.Environment.ContentRootPath);
+builder.Services.AddSingleton(new ProfileStore(
+    profilesPath, builder.Configuration.GetSection("Economy").Get<EconomyConfig>() ?? new EconomyConfig()));
 builder.Services.AddSingleton<ConnectionManager>();
 builder.Services.AddHostedService<RoomCleanupService>();
 
 var app = builder.Build();
+app.Logger.LogInformation("Player profiles are stored in {ProfilesPath}.", profilesPath);
 app.UseWebSockets(new WebSocketOptions
 {
     KeepAliveInterval = TimeSpan.FromSeconds(30)
@@ -34,11 +40,13 @@ app.UseWebSockets(new WebSocketOptions
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 
-app.MapPost("/api/rooms", (CreateRoomRequest? request, LobbyManager lobby) =>
+app.MapProfileEndpoints();
+
+app.MapPost("/api/rooms", (CreateRoomRequest? request, HttpContext context, ProfileStore profiles, LobbyManager lobby) =>
 {
     try
     {
-        return Results.Ok(lobby.CreateRoom(request));
+        return Results.Ok(lobby.CreateRoom(request, context.CurrentIdentity(profiles)));
     }
     catch (ArgumentException exception)
     {
@@ -58,11 +66,12 @@ app.MapGet("/api/rooms/{code}", (string code, LobbyManager lobby) =>
     }
 });
 
-app.MapPost("/api/rooms/{code}/join", (string code, JoinRoomRequest? request, LobbyManager lobby) =>
+app.MapPost("/api/rooms/{code}/join", (
+    string code, JoinRoomRequest? request, HttpContext context, ProfileStore profiles, LobbyManager lobby) =>
 {
     try
     {
-        return Results.Ok(lobby.JoinRoom(code, request));
+        return Results.Ok(lobby.JoinRoom(code, request, context.CurrentIdentity(profiles)));
     }
     catch (KeyNotFoundException exception)
     {

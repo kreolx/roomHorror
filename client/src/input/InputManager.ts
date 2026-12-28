@@ -12,6 +12,8 @@ export interface InputSnapshot {
   readonly elevatorUpPressed: boolean;
   readonly elevatorDownPressed: boolean;
   readonly flashlightPressed: boolean;
+  readonly batteryPressed: boolean;
+  readonly waterPressed: boolean;
   readonly pointerLocked: boolean;
   readonly touchActive: boolean;
 }
@@ -27,6 +29,8 @@ export class InputManager {
   private elevatorUpPressed = false;
   private elevatorDownPressed = false;
   private flashlightPressed = false;
+  private batteryPressed = false;
+  private waterPressed = false;
 
   public constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -84,6 +88,8 @@ export class InputManager {
       elevatorUpPressed: this.elevatorUpPressed || (touch?.elevatorUpPressed ?? false),
       elevatorDownPressed: this.elevatorDownPressed || (touch?.elevatorDownPressed ?? false),
       flashlightPressed: this.flashlightPressed || (touch?.flashlightPressed ?? false),
+      batteryPressed: this.batteryPressed || (touch?.batteryPressed ?? false),
+      waterPressed: this.waterPressed || (touch?.waterPressed ?? false),
       pointerLocked: this.pointerLocked,
       touchActive: this.touchControls?.active ?? false,
     };
@@ -94,6 +100,8 @@ export class InputManager {
     this.elevatorUpPressed = false;
     this.elevatorDownPressed = false;
     this.flashlightPressed = false;
+    this.batteryPressed = false;
+    this.waterPressed = false;
     return snapshot;
   }
 
@@ -132,7 +140,7 @@ export class InputManager {
       return;
     }
 
-    if (["KeyW", "KeyA", "KeyS", "KeyD", "ShiftLeft", "ShiftRight", "KeyE", "KeyF", "ArrowUp", "ArrowDown"].includes(event.code)) {
+    if (["KeyW", "KeyA", "KeyS", "KeyD", "ShiftLeft", "ShiftRight", "KeyE", "KeyF", "KeyR", "KeyQ", "ArrowUp", "ArrowDown"].includes(event.code)) {
       event.preventDefault();
     }
     this.keys.add(event.code);
@@ -141,6 +149,12 @@ export class InputManager {
     }
     if (!event.repeat && event.code === "KeyF") {
       this.flashlightPressed = true;
+    }
+    if (!event.repeat && event.code === "KeyR") {
+      this.batteryPressed = true;
+    }
+    if (!event.repeat && event.code === "KeyQ") {
+      this.waterPressed = true;
     }
     if (!event.repeat && event.code === "ArrowUp") {
       this.elevatorUpPressed = true;
@@ -171,6 +185,8 @@ export class InputManager {
     this.lookY = 0;
     this.interactPressed = false;
     this.flashlightPressed = false;
+    this.batteryPressed = false;
+    this.waterPressed = false;
   };
 
   private readonly handleCanvasClick = (): void => {
@@ -183,6 +199,8 @@ export class InputManager {
     this.elevatorUpPressed = false;
     this.elevatorDownPressed = false;
     this.flashlightPressed = false;
+    this.batteryPressed = false;
+    this.waterPressed = false;
   };
 
   private isEditableTarget(target: EventTarget | null): boolean {

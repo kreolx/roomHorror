@@ -2,12 +2,14 @@ import {
   AmbientLight,
   Color,
   Fog,
+  FramebufferTexture,
   HemisphereLight,
   MathUtils,
   PerspectiveCamera,
   Scene,
   SpotLight,
   Vector3,
+  Vector4,
 } from "three";
 import { AudioManager } from "./audio/AudioManager";
 import { selectDefaultQuality } from "./engine/QualityProfiles";
@@ -25,11 +27,16 @@ import { NetworkSession } from "./network/NetworkSession";
 import { HUD } from "./ui/HUD";
 import { Lobby } from "./ui/Lobby";
 import { MatchOverlay } from "./ui/MatchOverlay";
+import { CrateViews } from "./world/CrateViews";
+import { DoorPortals, positionThroughDoor } from "./world/DoorPortals";
 import { ItemViews } from "./world/ItemViews";
 import { SectionManager } from "./world/SectionManager";
 import type { DoorEndpointView, MatchState, PlayerRole, PlayerStatus } from "./world/types";
 
 const ROSTER_POLL_MILLISECONDS = 2000;
+const FLASHLIGHT_INTENSITY = 16;
+/** Matches FlashlightDimCharge on the server: below it the light gets weaker. */
+const FLASHLIGHT_DIM_CHARGE = 30;
 
 function requiredElement<TElement extends HTMLElement>(id: string): TElement {
   const element = document.getElementById(id);
@@ -60,10 +67,10 @@ function createScene(): Scene {
 }
 
 function createFlashlight(camera: PerspectiveCamera): SpotLight {
-  const flashlight = new SpotLight(0xffedc2, 16, 20, MathUtils.degToRad(27), 0.48, 1.4);
+  const flashlight = new SpotLight(0xffedc2, FLASHLIGHT_INTENSITY, 20, MathUtils.degToRad(27), 0.48, 1.4);
   flashlight.position.set(0.14, -0.12, 0);
   flashlight.target.position.set(0, -0.05, -1);
-  flashlight.visible = false;
+  flashlight.intensity = 0;
   camera.add(flashlight, flashlight.target);
   return flashlight;
 }
@@ -82,7 +89,10 @@ function bootstrap(): void {
         "The graphics context was interrupted. You have not been removed from the match; rendering will resume after browser recovery.",
       );
     },
-    onContextRestored: () => setRecoveryOverlay(false),
+    onContextRestored: () => {
+      setRecoveryOverlay(false);
+      sections.refreshShadows();
+    },
   });
   renderer.setQuality(selectDefaultQuality());
 
@@ -99,6 +109,8 @@ function bootstrap(): void {
   const sections = new SectionManager(scene);
   const characters = new RemoteCharacters(scene);
   const items = new ItemViews(scene);
+  const crates = new CrateViews(scene);
+  const portals = new DoorPortals();
   const audio = new AudioManager();
   const floorByElevator = new Map<string, number>();
   const viewDirection = new Vector3();
@@ -110,6 +122,11 @@ function bootstrap(): void {
   let playerStatus: PlayerStatus = "Active";
   let humansRemaining = 0;
   let hasFuse = false;
+  let batteries = 0;
+  let water = 0;
+  let flashlightCharge = 100;
+  let flashlightOn = false;
+  let earnedCoins = 0;
   let notice = "";
   let noticeSecondsRemaining = 0;
   let heldDoorId: string | null = null;
@@ -117,6 +134,15 @@ function bootstrap(): void {
   const showNotice = (text: string, seconds = 2.5): void => {
     notice = text;
     noticeSecondsRemaining = seconds;
+  };
+
+  const earned = (): string => earnedCoins > 0 ? ` You earned ${earnedCoins} coins.` : "";
+
+  const showSection = (sectionId: string): void => {
+    sections.show(sectionId);
+    characters.show(sectionId);
+    items.show(sectionId);
+    crates.show(sectionId);
   };
 
   const lobby = new Lobby(requiredElement<HTMLDivElement>("lobby"), {
@@ -131,6 +157,7 @@ function bootstrap(): void {
     matchState = state;
     touchControls.setActive(state === "Running" && playerStatus === "Active" && TouchControls.isTouchDevice());
     lobby.setMatchState(state);
+    requiredElement<HTMLDivElement>("hud").hidden = state !== "Running" && state !== "Finished";
   };
 
   /** Drops everything that belongs to the previous match: section and revision numbers repeat between matches. */
@@ -138,14 +165,19 @@ function bootstrap(): void {
     joinedRoom = null;
     heldDoorId = null;
     playerStatus = "Active";
-    flashlight.visible = false;
+    flashlightOn = false;
     overlay.hide();
     overlay.setGlare(0);
     setMatchState(null);
     controller.reset();
     sections.clear();
     items.clear();
+    crates.clear();
     hasFuse = false;
+    batteries = 0;
+    water = 0;
+    flashlightCharge = 100;
+    earnedCoins = 0;
     characters.clear();
     floorByElevator.clear();
   };
@@ -188,14 +220,14 @@ function bootstrap(): void {
       return;
     }
     heldDoorId = null;
-    flashlight.visible = false;
+    flashlightOn = false;
     releasePointer();
     if (status === "Caught") {
       audio.caught();
       overlay.showCaught();
     } else if (status === "Escaped") {
       audio.escaped();
-      overlay.showResult("You escaped", "The others are still inside. You can stay to learn how it ends.");
+      overlay.showResult("You escaped", `The others are still inside. You can stay to learn how it ends.${earned()}`);
     } else if (matchState !== "Finished") {
       leaveMatch("You left the match.");
     }
@@ -253,12 +285,34 @@ function bootstrap(): void {
     }
   });
   network.on(ServerEvent.ItemState, (message) => items.apply(message.payload));
+  network.on(ServerEvent.CrateState, (message) => {
+    crates.apply(message.payload);
+    sections.refreshShadows(message.payload.sectionId);
+  });
+  network.on(ServerEvent.CrateResult, (message) => {
+    const { itemType } = message.payload;
+    audio.searchBox();
+    showNotice(itemType === "Battery"
+      ? "A battery for the flashlight."
+      : itemType === "Water" ? "A bottle of water. It helps to catch your breath." : "Nothing but old newspapers.", 3);
+  });
   network.on(ServerEvent.InventoryChanged, (message) => {
     if (message.payload.playerId !== joinedRoom?.playerId) {
       return;
     }
+    const countOf = (itemType: string): number => message.payload.items
+      .filter((item) => item.itemType === itemType)
+      .reduce((total, item) => total + item.quantity, 0);
+    if (playerStatus === "Active" && countOf("Battery") < batteries) {
+      audio.insertBattery();
+    }
+    if (playerStatus === "Active" && countOf("Water") < water) {
+      audio.drink();
+    }
+    batteries = countOf("Battery");
+    water = countOf("Water");
     const hadFuse = hasFuse;
-    hasFuse = message.payload.items.some((item) => item.itemType === "Fuse");
+    hasFuse = countOf("Fuse") > 0;
     if (hasFuse && !hadFuse) {
       audio.pickUp();
       showNotice("A fuse. It will power the elevator for one floor.", 4);
@@ -281,6 +335,7 @@ function bootstrap(): void {
     }
   });
   network.on(ServerEvent.PlayerCaught, (message) => {
+    characters.setCaught(message.payload.playerId);
     if (message.payload.playerId !== joinedRoom?.playerId) {
       showNotice("Someone has been caught.", 4);
     }
@@ -290,20 +345,33 @@ function bootstrap(): void {
       showNotice("Someone has escaped.", 4);
     }
   });
+  network.on(ServerEvent.RewardGranted, (message) => {
+    earnedCoins += message.payload.coins;
+    if (message.payload.coins > 0) {
+      showNotice(`${message.payload.reason}: +${message.payload.coins} coins`, 4);
+    }
+  });
   network.on(ServerEvent.MatchFinished, (message) => {
     const escaped = message.payload.escapedPlayerIds;
     releasePointer();
     if (escaped.includes(joinedRoom?.playerId ?? "")) {
-      overlay.showResult("You escaped", `Humans who got out: ${escaped.length}.`);
+      overlay.showResult("You escaped", `Humans who got out: ${escaped.length}.${earned()}`);
     } else if (escaped.length === 0) {
-      overlay.showResult(role === "Monster" ? "The monsters win" : "Nobody got out", "The building keeps everyone.");
+      overlay.showResult(role === "Monster" ? "The monsters win" : "Nobody got out", `The building keeps everyone.${earned()}`);
     } else {
-      overlay.showResult("The hunt is over", `Humans who got out: ${escaped.length}. You are not one of them.`);
+      overlay.showResult("The hunt is over", `Humans who got out: ${escaped.length}. You are not one of them.${earned()}`);
     }
   });
   network.on(ServerEvent.WorldTeleport, (message) => {
     const { playerId, position, teleportRevision } = message.payload;
-    if (playerId === joinedRoom?.playerId && controller.teleport(position, teleportRevision)) {
+    if (playerId !== joinedRoom?.playerId) {
+      return;
+    }
+    const passage = position.sectionId === controller.sectionId
+      ? null
+      : sections.findPassage(controller.position, position.sectionId);
+    const cameFrom = passage === null ? null : positionThroughDoor(...passage, camera.position);
+    if (controller.teleport(position, teleportRevision, cameFrom)) {
       sections.activate(position.sectionId);
       currentFloor = floorByElevator.get(`${position.sectionId}:elevator`) ?? currentFloor;
     }
@@ -314,6 +382,11 @@ function bootstrap(): void {
       overlay.setGlare(message.payload.blindedSeconds);
       controller.reconcile(message.payload, sections.movementWorld());
       setPlayerStatus(message.payload.status);
+      if (message.payload.flashlightCharge === 0 && flashlightOn) {
+        flashlightOn = false;
+        showNotice(batteries > 0 ? "The flashlight has died. Insert a battery." : "The flashlight has died. Search boxes for batteries.", 4);
+      }
+      flashlightCharge = message.payload.flashlightCharge;
     }
   });
   network.on(ServerEvent.ElevatorState, (message) => {
@@ -363,6 +436,9 @@ function bootstrap(): void {
     }
   };
 
+  const drawOnce = (): void => renderer.renderTo(new FramebufferTexture(1, 1), new Vector4(0, 0, 1, 1), scene, camera);
+  characters.warmUp(() => sections.warmUp(drawOnce));
+
   renderer.start(scene, camera, ({ deltaSeconds }) => {
     const snapshot = input.consumeSnapshot();
     const isPlaying = matchState === "Running" && playerStatus === "Active"
@@ -371,6 +447,7 @@ function bootstrap(): void {
     let insideElevator = false;
     let atStreetExit = false;
     let targetItemId: string | null = null;
+    let targetCrateId: string | null = null;
     camera.getWorldDirection(viewDirection);
 
     if (isPlaying) {
@@ -401,10 +478,35 @@ function bootstrap(): void {
           network.sendCommand(ClientCommand.ItemPickup, { itemId: targetItemId });
         }
       }
+      if (role === "Human" && !atStreetExit && targetItemId === null) {
+        targetCrateId = crates.findInView(controller.sectionId, controller.position, viewDirection);
+      }
+      if (targetCrateId !== null) {
+        targetDoor = null;
+        if (snapshot.interactPressed) {
+          network.sendCommand(ClientCommand.CrateOpen, { crateId: targetCrateId });
+        }
+      }
       handleDoorInput(snapshot, targetDoor);
-      if (snapshot.flashlightPressed && role === "Human") {
-        flashlight.visible = !flashlight.visible;
-        network.sendCommand(ClientCommand.FlashlightSetEnabled, { enabled: flashlight.visible });
+      if (role === "Human" && snapshot.batteryPressed) {
+        if (batteries > 0) {
+          network.sendCommand(ClientCommand.ItemUse, { itemId: "Battery" });
+        } else {
+          showNotice("No batteries. Search the boxes.");
+        }
+      }
+      if (role === "Human" && snapshot.waterPressed) {
+        if (water > 0) {
+          network.sendCommand(ClientCommand.ItemUse, { itemId: "Water" });
+        } else {
+          showNotice("No water. Search the boxes.");
+        }
+      }
+      if (snapshot.flashlightPressed && role === "Human" && !flashlightOn && flashlightCharge === 0) {
+        showNotice(batteries > 0 ? "The flashlight is dead. Insert a battery." : "The flashlight is dead. Search boxes for batteries.");
+      } else if (snapshot.flashlightPressed && role === "Human") {
+        flashlightOn = !flashlightOn;
+        network.sendCommand(ClientCommand.FlashlightSetEnabled, { enabled: flashlightOn });
       }
       if (insideElevator && (snapshot.elevatorUpPressed || snapshot.elevatorDownPressed)) {
         network.sendCommand(ClientCommand.ElevatorRequest, {
@@ -412,10 +514,18 @@ function bootstrap(): void {
         });
       }
     }
+    // The lamp is only dimmed to zero: hiding a light would rebuild every shader.
+    flashlight.intensity = !flashlightOn ? 0 : FLASHLIGHT_INTENSITY * Math.max(0.15, Math.min(1, flashlightCharge / FLASHLIGHT_DIM_CHARGE));
+    touchControls.setSupplies(batteries, water);
     touchControls.setElevatorVisible(insideElevator);
     sections.update(deltaSeconds);
-    characters.update(deltaSeconds, controller.sectionId);
-    items.update(deltaSeconds, controller.sectionId);
+    characters.update(deltaSeconds);
+    items.update(deltaSeconds);
+    for (const sectionId of characters.occupiedSections) {
+      sections.refreshShadows(sectionId);
+    }
+    showSection(controller.sectionId);
+    portals.render(renderer, scene, camera, sections, showSection);
 
     audio.update(camera.position, viewDirection, characters.monstersIn(controller.sectionId), isPlaying && role === "Human");
 
@@ -428,6 +538,8 @@ function bootstrap(): void {
       interactionPrompt = `${snapshot.touchActive ? "INTERACT" : "E"} · Run outside`;
     } else if (interactionPrompt === "" && targetItemId !== null) {
       interactionPrompt = `${snapshot.touchActive ? "INTERACT" : "E"} · Take the fuse`;
+    } else if (interactionPrompt === "" && targetCrateId !== null) {
+      interactionPrompt = `${snapshot.touchActive ? "INTERACT" : "E"} · Search the box`;
     } else if (interactionPrompt === "" && insideElevator) {
       interactionPrompt = role === "Monster" || hasFuse
         ? "↑ / ↓ · Ride one floor"
@@ -445,8 +557,8 @@ function bootstrap(): void {
       stamina: controller.staminaValue,
       maxStamina: MAX_STAMINA,
       interactionPrompt,
-      flashlightCharge: 100,
-      flashlightEnabled: flashlight.visible,
+      flashlightCharge,
+      flashlightEnabled: flashlightOn,
       pointerLocked: snapshot.pointerLocked,
       touchActive: snapshot.touchActive,
       connectionState: network.connectionState,
@@ -457,6 +569,8 @@ function bootstrap(): void {
           : `${hasFuse ? "Bring the fuse to the elevator" : "Find a fuse in the apartments"}. Exit: floor 1. Humans left: ${humansRemaining}`,
       hasFlashlight: role === "Human",
       hasFuse,
+      batteries,
+      water,
     });
   });
 
@@ -479,6 +593,8 @@ function bootstrap(): void {
     touchControls.dispose();
     characters.dispose();
     items.dispose();
+    crates.dispose();
+    portals.dispose();
     sections.dispose();
     hud.dispose();
     overlay.dispose();

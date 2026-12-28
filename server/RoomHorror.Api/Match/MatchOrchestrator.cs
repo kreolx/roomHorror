@@ -4,6 +4,7 @@ using System.Net.WebSockets;
 using System.Numerics;
 using System.Text.Json;
 using RoomHorror.Api.CommandIdempotency;
+using RoomHorror.Api.Economy;
 using RoomHorror.Api.Lobby;
 using RoomHorror.Api.Networking;
 using RoomHorror.Api.Protocol;
@@ -38,6 +39,7 @@ public sealed class MatchOrchestrator : IDisposable
     private readonly bool _runTickLoop;
     private readonly GameBalanceConfig _balance;
     private readonly MatchEventSender _events;
+    private readonly ProfileStore? _profiles;
     private readonly object _gate = new();
     private readonly Dictionary<string, PlayerSession> _players = new(StringComparer.Ordinal);
     private readonly CommandDeduplicator _deduplicator = new();
@@ -55,8 +57,10 @@ public sealed class MatchOrchestrator : IDisposable
         EnvelopeSerializer serializer,
         ILogger<MatchOrchestrator> logger,
         GameBalanceConfig? balance = null,
-        bool runTickLoop = true)
+        bool runTickLoop = true,
+        ProfileStore? profiles = null)
     {
+        _profiles = profiles;
         _balance = balance ?? new GameBalanceConfig();
         _room = room;
         _lobby = lobby;
@@ -83,7 +87,8 @@ public sealed class MatchOrchestrator : IDisposable
 
             if (!_players.TryGetValue(connection.PlayerId, out PlayerSession? player))
             {
-                player = new PlayerSession(roomPlayer.PlayerId, roomPlayer.Role, _balance);
+                player = new PlayerSession(
+                    roomPlayer.PlayerId, roomPlayer.Role, _balance, _profiles is null ? null : roomPlayer.Identity?.ProfileId);
                 _players.Add(player.PlayerId, player);
             }
 
@@ -195,7 +200,8 @@ public sealed class MatchOrchestrator : IDisposable
                 return;
             }
 
-            Complete(player, commandId, outcome, retainForMatch: envelope.Type is "door.interact" or "elevator.request" or "item.pickup");
+            Complete(player, commandId, outcome, retainForMatch: envelope.Type is 
+                "door.interact" or "elevator.request" or "item.pickup" or "item.use" or "crate.open");
         }
     }
 
@@ -211,6 +217,7 @@ public sealed class MatchOrchestrator : IDisposable
             _disposed = true;
             foreach (PlayerSession player in _players.Values)
             {
+                ReturnSupplies(player, keepFindings: false);
                 player.Connection?.RequestClose(WebSocketCloseStatus.EndpointUnavailable, "The match was closed.");
             }
         }
@@ -236,6 +243,7 @@ public sealed class MatchOrchestrator : IDisposable
                 if (player.IsPresent)
                 {
                     ProcessInputs(player);
+                    DrainFlashlight(player);
                     ReleaseUnreachableHold(player);
                 }
             }
@@ -302,8 +310,8 @@ public sealed class MatchOrchestrator : IDisposable
                 "catch.choice" => HandleCatchChoice(player, envelope),
                 "exit.use" => HandleExitUse(player, envelope),
                 "item.pickup" => HandleItemPickup(player, envelope),
-                "crate.open" or "item.use" =>
-                    CommandOutcome.Rejected("COMMAND_NOT_SUPPORTED", $"'{envelope.Type}' is not implemented yet."),
+                "crate.open" => HandleCrateOpen(player, envelope),
+                "item.use" => HandleItemUse(player, envelope),
                 _ => CommandOutcome.Rejected("UNKNOWN_COMMAND", $"Unknown command type '{envelope.Type}'.")
             };
         }
@@ -379,6 +387,12 @@ public sealed class MatchOrchestrator : IDisposable
         if (_simulation!.Doors.Interact(door.Id, interaction))
         {
             _simulation.Monsters.Hear(door.SectionId, door.LocalTransform.LocalPosition);
+            if (player.Role == PlayerRole.Human && GetOtherSide(door) is { } otherSide)
+            {
+                // The room is visible through the open door, so its fuse has to be there already.
+                _simulation.Fuses.Reveal(_simulation.World.Sections[otherSide.SectionId]);
+            }
+
             PublishDoorChanges();
         }
         else
@@ -529,6 +543,116 @@ public sealed class MatchOrchestrator : IDisposable
         return CommandOutcome.Applied();
     }
 
+    private CommandOutcome HandleCrateOpen(PlayerSession player, MessageEnvelope envelope)
+    {
+        CrateOpenPayload payload = _serializer.DeserializePayload<CrateOpenPayload>(envelope);
+        if (GetInactiveRejection(player) is { } inactive)
+        {
+            return inactive;
+        }
+
+        if (player.Role != PlayerRole.Human)
+        {
+            return CommandOutcome.Rejected("ROLE_NOT_ALLOWED", "Monsters do not search boxes.");
+        }
+
+        SectionNode section = _simulation!.World.Sections[player.CurrentSectionId];
+        if (_simulation.Crates.FindWithinReach(payload.CrateId, section, player.LocalPosition) is not { IsOpened: false } crate)
+        {
+            return CommandOutcome.Rejected("CRATE_NOT_AVAILABLE", "The box is already empty or too far away.");
+        }
+
+        int carried = crate.Loot switch
+        {
+            CrateLoot.Battery => player.Batteries,
+            CrateLoot.Water => player.Water,
+            _ => 0
+        };
+        if (carried >= _balance.MaxSupplies)
+        {
+            string found = crate.Loot == CrateLoot.Battery ? "batteries" : "water";
+            return CommandOutcome.Rejected("INVENTORY_FULL", $"There is {(crate.Loot == CrateLoot.Battery ? "a battery" : "water")} inside, but you cannot carry more {found}.");
+        }
+
+        _simulation.Crates.Open(crate);
+        _simulation.Monsters.Hear(section.Id, crate.Position);
+        foreach (PlayerSession recipient in _players.Values.Where(other => other.CurrentSectionId == section.Id))
+        {
+            _events.Crate(recipient, crate);
+        }
+
+        _events.CrateResult(player, crate);
+        if (crate.Loot != CrateLoot.Nothing)
+        {
+            ChangeSupplies(
+                player,
+                batteries: crate.Loot == CrateLoot.Battery ? 1 : 0,
+                water: crate.Loot == CrateLoot.Water ? 1 : 0);
+        }
+
+        return CommandOutcome.Applied();
+    }
+
+    private CommandOutcome HandleItemUse(PlayerSession player, MessageEnvelope envelope)
+    {
+        ItemUsePayload payload = _serializer.DeserializePayload<ItemUsePayload>(envelope);
+        if (GetInactiveRejection(player) is { } inactive)
+        {
+            return inactive;
+        }
+
+        switch (payload.ItemId)
+        {
+            case MatchEventSender.BatteryItemType when player.Batteries > 0:
+                if (player.FlashlightCharge >= _balance.FlashlightChargeMax)
+                {
+                    return CommandOutcome.Rejected("ITEM_NOT_NEEDED", "The flashlight is fully charged.");
+                }
+
+                player.FlashlightCharge = Math.Min(_balance.FlashlightChargeMax, player.FlashlightCharge + _balance.BatteryCharge);
+                ChangeSupplies(player, batteries: -1, water: 0);
+                break;
+            case MatchEventSender.WaterItemType when player.Water > 0:
+                if (player.Movement.Stamina >= _balance.StaminaMax)
+                {
+                    return CommandOutcome.Rejected("ITEM_NOT_NEEDED", "You are not out of breath.");
+                }
+
+                player.Movement = player.Movement with { Stamina = _balance.StaminaMax, SprintExhausted = false };
+                ChangeSupplies(player, batteries: 0, water: -1);
+                break;
+            default:
+                return CommandOutcome.Rejected("ITEM_NOT_OWNED", "You do not have this item.");
+        }
+
+        SendPlayerState(player);
+        return CommandOutcome.Applied();
+    }
+
+    private void ChangeSupplies(PlayerSession player, int batteries, int water)
+    {
+        player.Batteries += batteries;
+        player.Water += water;
+        player.InventoryRevision++;
+        _events.Inventory(player);
+    }
+
+    private void DrainFlashlight(PlayerSession player)
+    {
+        if (!player.FlashlightOn)
+        {
+            return;
+        }
+
+        player.FlashlightCharge = Math.Max(
+            0f, player.FlashlightCharge - (_balance.FlashlightDrainPerSecond * MovementSimulator.StepSeconds));
+        if (player.FlashlightCharge == 0f)
+        {
+            player.FlashlightOn = false;
+            player.EntityRevision++;
+        }
+    }
+
     private void SetCarriedFuse(PlayerSession player, string? fuseId)
     {
         player.CarriedFuseId = fuseId;
@@ -588,6 +712,11 @@ public sealed class MatchOrchestrator : IDisposable
         if (player.Role != PlayerRole.Human)
         {
             return CommandOutcome.Rejected("ROLE_NOT_ALLOWED", "Monsters have no flashlight.");
+        }
+
+        if (payload.Enabled && player.FlashlightCharge <= 0f)
+        {
+            return CommandOutcome.Rejected("FLASHLIGHT_EMPTY", "The flashlight is dead. Search boxes for batteries.");
         }
 
         player.FlashlightOn = payload.Enabled;
@@ -655,6 +784,12 @@ public sealed class MatchOrchestrator : IDisposable
         }
 
         RemoveFromPlay(player, PlayerStatus.Escaped);
+        if (_profiles is not null)
+        {
+            int floors = Math.Min(_room.StartFloor - 1, _profiles.Config.EscapeRewardMaxFloors);
+            Reward(player, "escape", "Escape", floors * _profiles.Config.EscapeRewardPerFloor, escapes: 1);
+        }
+
         foreach (PlayerSession recipient in _players.Values)
         {
             _events.PlayerEscaped(recipient, player.PlayerId);
@@ -671,7 +806,7 @@ public sealed class MatchOrchestrator : IDisposable
             .Where(player => player.IsPresent && player.Role == PlayerRole.Human)
             .Select(player => new HumanPresence(
                 player.PlayerId, player.CurrentSectionId, player.LocalPosition, player.Yaw, player.Pitch,
-                player.FlashlightOn, player.IsRunning))
+                player.FlashlightOn, player.IsRunning, player.LightPower))
             .ToList();
         foreach (PlayerSession monster in _players.Values)
         {
@@ -706,6 +841,15 @@ public sealed class MatchOrchestrator : IDisposable
     private void Catch(PlayerSession player, string caughtById)
     {
         RemoveFromPlay(player, PlayerStatus.Caught);
+        if (_players.TryGetValue(caughtById, out PlayerSession? hunter))
+        {
+            hunter.HasHunted = true;
+            if (player.ProfileId is not null && player.ProfileId != hunter.ProfileId)
+            {
+                Reward(hunter, $"catch:{player.PlayerId}", "Catch", _profiles!.Config.CatchReward, catches: 1);
+            }
+        }
+
         foreach (PlayerSession recipient in _players.Values)
         {
             _events.PlayerCaught(recipient, player.PlayerId, caughtById);
@@ -726,10 +870,72 @@ public sealed class MatchOrchestrator : IDisposable
             }
         }
 
+        ReturnSupplies(player, keepFindings: status == PlayerStatus.Escaped);
+        if (status != PlayerStatus.Escaped && player.Batteries + player.Water > 0)
+        {
+            ChangeSupplies(player, -player.Batteries, -player.Water);
+        }
+
         player.Status = status;
         player.FlashlightOn = false;
         player.IsRunning = false;
         player.EntityRevision++;
+    }
+
+    private void TakeSupplies(PlayerSession player)
+    {
+        if (player.ProfileId is null || player.Role != PlayerRole.Human)
+        {
+            return;
+        }
+
+        UseProfiles(profiles =>
+        {
+            Supplies brought = profiles.TakeToMatch(player.ProfileId, MatchId, _balance.MaxSupplies);
+            player.BroughtSupplies = brought;
+            ChangeSupplies(player, brought.Batteries, brought.Water);
+        });
+    }
+
+    /// <summary>Puts items back into the stash: all of them after an escape, otherwise only unused ones of its own.</summary>
+    private void ReturnSupplies(PlayerSession player, bool keepFindings)
+    {
+        if (player.BroughtSupplies is not { } brought)
+        {
+            return;
+        }
+
+        var carried = new Supplies(player.Batteries, player.Water);
+        player.BroughtSupplies = null;
+        UseProfiles(profiles => profiles.ReturnFromMatch(
+            player.ProfileId!, MatchId, keepFindings ? carried : Supplies.Min(carried, brought)));
+    }
+
+    private void Reward(PlayerSession player, string achievement, string reason, int coins, int escapes = 0, int catches = 0)
+    {
+        if (player.ProfileId is null)
+        {
+            return;
+        }
+
+        UseProfiles(profiles =>
+        {
+            profiles.Reward(player.ProfileId, $"{MatchId}:{achievement}", reason, coins, escapes, catches);
+            _events.RewardGranted(player, reason, coins);
+        });
+    }
+
+    /// <summary>A full disk must not stop a running match.</summary>
+    private void UseProfiles(Action<ProfileStore> action)
+    {
+        try
+        {
+            action(_profiles!);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or EconomyException)
+        {
+            _logger.LogError(exception, "Could not update a profile in match {MatchId}.", MatchId);
+        }
     }
 
     private void ExpireDisconnectedHumans()
@@ -757,6 +963,16 @@ public sealed class MatchOrchestrator : IDisposable
         _isFinished = true;
         _lobby.SetMatchState(_room.Code, MatchState.Finished);
         string[] escaped = GetEscapedPlayerIds();
+        bool isContest = _players.Values.Select(player => player.ProfileId).Where(id => id is not null).Distinct().Count() > 1;
+        if (escaped.Length == 0 && isContest)
+        {
+            foreach (PlayerSession player in _players.Values.Where(player =>
+                         player.HasHunted && player.Role == PlayerRole.Monster && player.Status == PlayerStatus.Active))
+            {
+                Reward(player, "victory", "Victory", _profiles!.Config.MonsterVictoryReward);
+            }
+        }
+
         foreach (PlayerSession player in _players.Values)
         {
             _events.MatchFinished(player, escaped);
@@ -811,7 +1027,8 @@ public sealed class MatchOrchestrator : IDisposable
             doors,
             new ElevatorService(world, generator),
             new MonsterDirector(world, generator, doors, _balance, humanCount),
-            new FuseService(world, _balance));
+            new FuseService(world, _balance),
+            new CrateService(world, _balance));
 
         _lobby.SetMatchState(_room.Code, MatchState.Running);
         PlayerSession[] players = _players.Values.OrderBy(player => player.PlayerId, StringComparer.Ordinal).ToArray();
@@ -832,6 +1049,7 @@ public sealed class MatchOrchestrator : IDisposable
                 player.MonsterCondition.StartCooldown();
             }
 
+            TakeSupplies(player);
             Teleport(player, corridor.Id, corridor.FloorNumber, new Vector3(0f, 0f, z));
         }
 
@@ -923,7 +1141,10 @@ public sealed class MatchOrchestrator : IDisposable
     private void TraverseDoor(PlayerSession player, DoorEndpoint door)
     {
         DoorEndpoint exit = GetOtherSide(door)!;
-        player.Yaw = SectionGeometry.YawTowards(SectionGeometry.InwardNormal(exit));
+        // The client shows the next section through the open door, so the view has to continue in the same direction.
+        float turn = SectionGeometry.YawTowards(SectionGeometry.InwardNormal(exit)) -
+            SectionGeometry.YawTowards(-SectionGeometry.InwardNormal(door));
+        player.Yaw = MathF.IEEERemainder(player.Yaw + turn, MathF.Tau);
         SectionNode section = _simulation!.World.Sections[exit.SectionId];
         Teleport(player, section.Id, section.FloorNumber, SectionGeometry.ArrivalPoint(exit));
     }
@@ -959,7 +1180,7 @@ public sealed class MatchOrchestrator : IDisposable
     }
 
     private void SendSection(PlayerSession player, SectionNode section) =>
-        _events.Section(player, _simulation!.World, section, _simulation.Fuses.In(section.Id));
+        _events.Section(player, _simulation!.World, section, _simulation.Fuses.In(section.Id), _simulation.Crates.In(section));
 
     private void Disconnect(PlayerSession player)
     {
@@ -1126,7 +1347,7 @@ public sealed class MatchOrchestrator : IDisposable
                 }
 
                 break;
-            case "item.pickup":
+            case "item.pickup" or "item.use" or "crate.open":
                 _events.Inventory(player);
                 break;
             case "player.ready":
@@ -1157,5 +1378,6 @@ public sealed class MatchOrchestrator : IDisposable
         CommandOutcome.Rejected("MATCH_NOT_RUNNING", "The match is not currently running.");
 
     private sealed record Simulation(
-        WorldGraph World, DoorStateMachine Doors, ElevatorService Elevators, MonsterDirector Monsters, FuseService Fuses);
+        WorldGraph World, DoorStateMachine Doors, ElevatorService Elevators, MonsterDirector Monsters, FuseService Fuses,
+        CrateService Crates);
 }

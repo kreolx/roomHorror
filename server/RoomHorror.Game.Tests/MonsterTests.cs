@@ -107,6 +107,100 @@ public sealed class MonsterTests
         }
     }
 
+    [Fact]
+    public void LightFreezesAnAiMonsterAndThenPutsItToFlight()
+    {
+        var condition = new MonsterCondition(Balance, freezesInLight: true);
+        var human = new HumanPresence("h", "s", Vector3.Zero, 0f, 0f, FlashlightOn: true, IsRunning: false);
+
+        Advance(0.3f, human); // Its back is turned to the light; that does not matter.
+        Assert.True(condition.IsBlinded);
+        Advance(Balance.FreezeLingerSeconds - 0.3f, human with { Yaw = MathF.PI });
+        Assert.True(condition.IsBlinded);
+        Advance(0.6f, human with { Yaw = MathF.PI });
+        Assert.False(condition.IsBlinded);
+
+        Advance(1f, human); // There is no protection: it freezes again at once.
+        Assert.True(condition.IsBlinded);
+        Advance(Balance.FrightExposureSeconds - 0.8f, human);
+        Assert.True(condition.IsFrightened);
+        Assert.False(condition.IsBlinded);
+
+        void Advance(float seconds, HumanPresence presence)
+        {
+            for (float time = 0f; time < seconds; time += MovementSimulator.StepSeconds)
+            {
+                condition.Update(MovementSimulator.StepSeconds, "s", new Vector3(0f, 0f, -5f), 0f, [presence]);
+            }
+        }
+    }
+
+    [Fact]
+    public void HumanWhoKeepsLightOnTheMonsterIsNotCaughtAndDrivesItAway()
+    {
+        for (ulong seed = 1; seed <= 40; seed++)
+        {
+            var match = new MatchFixture(seed);
+            Monster monster = match.Director.Monsters[0];
+            HumanPresence human = match.CorridorHuman(new Vector3(0f, 0f, 1f)) with { FlashlightOn = true };
+            bool wasFrozen = false;
+            int departures = 0;
+            for (int step = 0; step < 20 * 180; step++)
+            {
+                Vector3 offset = monster.Movement.Position - human.Position;
+                if (monster.SectionId == human.SectionId && offset.Length() > 0.1f)
+                {
+                    human = human with { Yaw = SectionGeometry.YawTowards(offset) };
+                }
+
+                Vector3 before = monster.Movement.Position;
+                Assert.Empty(match.Advance(human));
+                if (monster.State == MonsterState.Blinded)
+                {
+                    Assert.Equal(before, monster.Movement.Position);
+                    wasFrozen = true;
+                }
+
+                if (wasFrozen && monster.SectionId != human.SectionId)
+                {
+                    departures++;
+                    wasFrozen = false;
+                }
+
+                match.AssertMonsterIsInsideTheRoom();
+            }
+
+            Assert.True(departures > 0, $"Seed {seed}: the monster is still here ({monster.State}).");
+        }
+    }
+
+    [Fact]
+    public void ShortFlashGivesTimeToRunAway()
+    {
+        var match = new MatchFixture(5);
+        Monster monster = match.Director.Monsters[0];
+        HumanPresence human = match.CorridorHuman(new Vector3(0f, 0f, 1f));
+        match.AdvanceUntil(human, () => monster.State == MonsterState.Chase &&
+            Vector3.Distance(monster.Movement.Position, human.Position) < 3f, 60);
+
+        Vector3 toMonster = monster.Movement.Position - human.Position;
+        for (int step = 0; step < 6; step++)
+        {
+            Assert.Empty(match.Advance(human with { FlashlightOn = true, Yaw = SectionGeometry.YawTowards(toMonster) }));
+        }
+
+        // Runs to the end of the corridor on the other side of the monster's position, with the light away from it.
+        float direction = toMonster.Z > 0f ? -1f : 1f;
+        for (int step = 0; step < 20 * 3; step++)
+        {
+            float z = Math.Clamp(human.Position.Z + (direction * Balance.RunSpeed * MovementSimulator.StepSeconds), -16f, 16f);
+            human = human with { Position = new Vector3(0f, 0f, z), IsRunning = true };
+            Assert.Empty(match.Advance(human));
+        }
+
+        Assert.True(Vector3.Distance(monster.Movement.Position, human.Position) > 8f);
+    }
+
     [Theory]
     [InlineData("s", 0f, true)]
     [InlineData("other", 0f, false)] // same local coordinates in another section

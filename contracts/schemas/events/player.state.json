@@ -23,6 +23,7 @@
         "sprintExhausted",
         "status",
         "flashlightOn",
+        "flashlightCharge",
         "blindedSeconds",
         "humansRemaining"
       ],
@@ -56,6 +57,9 @@
         },
         "flashlightOn": {
           "type": "boolean"
+        },
+        "flashlightCharge": {
+          "type": "number"
         },
         "blindedSeconds": {
           "type": "number"

@@ -4,13 +4,17 @@ using RoomHorror.Api.Protocol;
 
 namespace RoomHorror.Api.Lobby;
 
+/// <summary>The persistent profile behind a player and the name it had when the player joined.</summary>
+public sealed record PlayerIdentity(string ProfileId, string Name);
+
 public sealed class RoomPlayer
 {
-    public RoomPlayer(string playerId, PlayerRole role)
+    public RoomPlayer(string playerId, PlayerRole role, PlayerIdentity? identity = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(playerId);
         PlayerId = playerId;
         Role = role;
+        Identity = identity;
         DisconnectedSinceUtc = DateTimeOffset.UtcNow;
     }
 
@@ -21,6 +25,7 @@ public sealed class RoomPlayer
     public string SessionToken { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
 
     public PlayerRole Role { get; }
+    public PlayerIdentity? Identity { get; }
     public bool IsReady { get; internal set; }
 
     /// <summary>When the player lost (or has not yet established) the connection; null while connected.</summary>
@@ -105,7 +110,7 @@ public sealed class Room
         {
             return _players.Values
                 .OrderBy(player => player.PlayerId, StringComparer.Ordinal)
-                .Select(player => new RoomPlayerSnapshot(player.PlayerId, player.Role, player.IsReady))
+                .Select(player => new RoomPlayerSnapshot(player.PlayerId, player.Role, player.IsReady, player.Identity?.Name))
                 .ToArray();
         }
     }
@@ -174,7 +179,7 @@ public sealed class Room
     }
 }
 
-public sealed record RoomPlayerSnapshot(string PlayerId, PlayerRole Role, bool IsReady);
+public sealed record RoomPlayerSnapshot(string PlayerId, PlayerRole Role, bool IsReady, string? Name);
 
 public sealed record CreateRoomRequest
 {

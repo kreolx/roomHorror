@@ -22,7 +22,7 @@ public enum MonsterState
     /// <summary>Looking around where a human was lost.</summary>
     Search,
 
-    /// <summary>Unable to see and catch.</summary>
+    /// <summary>Frozen by a flashlight: unable to move, see and catch.</summary>
     Blinded
 }
 
@@ -32,7 +32,7 @@ public sealed class Monster
     internal Monster(string id, GameBalanceConfig config)
     {
         Id = id;
-        Condition = new MonsterCondition(config);
+        Condition = new MonsterCondition(config, freezesInLight: true);
         Movement = new MovementState(Vector3.Zero, config.StaminaMax, false);
     }
 
@@ -60,6 +60,7 @@ public sealed class Monster
     internal string? TargetId { get; set; }
     internal Vector3 Goal { get; set; }
     internal string? GoalDoorId { get; set; }
+    internal bool IsFleeing { get; set; }
     internal float KnockRemaining { get; set; }
     internal float SinceSeen { get; set; }
     internal float StateTime { get; set; }

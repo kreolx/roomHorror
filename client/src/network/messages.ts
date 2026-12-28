@@ -42,6 +42,8 @@ export const ServerEvent = {
   PlayerState: "player.state",
   WorldSound: "world.sound",
   ItemState: "item.state",
+  CrateState: "crate.state",
+  CrateResult: "crate.result",
   DoorState: "door.state",
   ElevatorState: "elevator.state",
   InventoryChanged: "inventory.changed",
@@ -49,6 +51,7 @@ export const ServerEvent = {
   PlayerRoleChanged: "player.roleChanged",
   PlayerEscaped: "player.escaped",
   MatchFinished: "match.finished",
+  RewardGranted: "reward.granted",
   CommandRejected: "error.commandRejected",
   Pong: "pong",
 } as const;
@@ -170,6 +173,8 @@ export interface PlayerStatePayload {
   sprintExhausted: boolean;
   status: PlayerStatus;
   flashlightOn: boolean;
+  /** From 0 to 100. */
+  flashlightCharge: number;
   blindedSeconds: number;
   humansRemaining: number;
 }
@@ -181,6 +186,20 @@ export interface ItemStatePayload {
   localPosition: Vector3Payload;
   /** False when the item has been taken. */
   available: boolean;
+}
+
+export interface CrateStatePayload {
+  crateId: string;
+  sectionId: string;
+  localPosition: Vector3Payload;
+  /** True when the box has been searched. */
+  opened: boolean;
+}
+
+/** What the recipient has found; null means that the box was empty. */
+export interface CrateResultPayload {
+  crateId: string;
+  itemType: string | null;
 }
 
 export interface WorldSoundPayload {
@@ -232,6 +251,12 @@ export interface MatchFinishedPayload {
   escapedPlayerIds: string[];
 }
 
+/** Coins the recipient has just earned. */
+export interface RewardGrantedPayload {
+  reason: string;
+  coins: number;
+}
+
 export interface CommandRejectedPayload {
   commandId: string;
   code: string;
@@ -248,6 +273,8 @@ export interface ServerEventPayloadMap {
   "player.state": PlayerStatePayload;
   "world.sound": WorldSoundPayload;
   "item.state": ItemStatePayload;
+  "crate.state": CrateStatePayload;
+  "crate.result": CrateResultPayload;
   "door.state": DoorStatePayload;
   "elevator.state": ElevatorStatePayload;
   "inventory.changed": InventoryChangedPayload;
@@ -255,6 +282,7 @@ export interface ServerEventPayloadMap {
   "player.roleChanged": PlayerRoleChangedPayload;
   "player.escaped": PlayerEscapedPayload;
   "match.finished": MatchFinishedPayload;
+  "reward.granted": RewardGrantedPayload;
   "error.commandRejected": CommandRejectedPayload;
   "pong": PongPayload;
 }

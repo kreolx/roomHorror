@@ -29,6 +29,25 @@ export class SectionManager {
 
   public constructor(private readonly scene: Scene) {}
 
+  /** Draws one section of each type while the page loads, because building their shaders later freezes the game. */
+  public warmUp(draw: () => void): void {
+    for (const sectionType of ["Corridor", "Apartment"] as const) {
+      const view = this.factory.createSection({
+        sectionId: "warm-up",
+        sectionType,
+        templateId: "",
+        doorEndpoints: [{ endpointId: "warm-up", localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 } }],
+      });
+      view.group.traverse((object) => {
+        object.frustumCulled = false;
+      });
+      this.scene.add(view.group);
+      draw();
+      this.scene.remove(view.group);
+      view.dispose();
+    }
+  }
+
   /** Creates the section if needed; returns true when it was new. */
   public prepare(payload: WorldSectionPreparePayload): boolean {
     const cached = this.sections.get(payload.sectionId);
@@ -60,9 +79,49 @@ export class SectionManager {
     if (active !== undefined) {
       this.touch(sectionId, active);
     }
+    this.show(sectionId);
+  }
+
+  /** Shows one section without making it the current one: all of them share the same coordinates. */
+  public show(sectionId: string): void {
     for (const [id, section] of this.sections) {
       section.view.group.visible = id === sectionId;
     }
+  }
+
+  public get activeId(): string {
+    return this.activeSectionId;
+  }
+
+  public allDoors(): Iterable<DoorEndpointView> {
+    return this.doors.values();
+  }
+
+  public activeDoors(): readonly DoorEndpointView[] {
+    return this.sections.get(this.activeSectionId)?.view.doorEndpoints ?? [];
+  }
+
+  /** The door a passage leads to, if its section is loaded. */
+  public otherSide(door: DoorEndpointView): DoorEndpointView | null {
+    if (door.linkId !== null) {
+      for (const candidate of this.doors.values()) {
+        if (candidate !== door && candidate.linkId === door.linkId) {
+          return candidate;
+        }
+      }
+    }
+    return null;
+  }
+
+  /** Finds the open door next to a position which leads to a section. */
+  public findPassage(position: Vector3, targetSectionId: string): readonly [DoorEndpointView, DoorEndpointView] | null {
+    for (const near of this.activeDoors()) {
+      const far = this.otherSide(near);
+      if (far?.sectionId === targetSectionId && near.root.position.distanceTo(position) < 1) {
+        return [near, far];
+      }
+    }
+    return null;
   }
 
   public get hasStreetExit(): boolean {
@@ -78,7 +137,7 @@ export class SectionManager {
     }
     const isChange = knownRevision !== undefined && door.state !== payload.state;
     this.doorRevisions.set(payload.endpointId, payload.revision);
-    door.setState(payload.state);
+    door.setState(payload.state, payload.linkId);
     return isChange && door.sectionId === this.activeSectionId ? door : null;
   }
 
@@ -109,13 +168,28 @@ export class SectionManager {
     return nearest;
   }
 
+  /** Asks for new shadows in a section where something has moved; without an argument, in all of them. */
+  public refreshShadows(sectionId?: string): void {
+    for (const [id, section] of this.sections) {
+      if (sectionId === undefined || id === sectionId) {
+        for (const lamp of section.view.lamps) {
+          lamp.shadow.needsUpdate = true;
+        }
+      }
+    }
+  }
+
   public update(deltaSeconds: number): void {
     this.time += deltaSeconds;
     const active = this.sections.get(this.activeSectionId);
     active?.view.lamps.forEach((lamp, index) => {
       lamp.intensity = (active.lampIntensities[index] ?? 0) * flicker(this.time + index * 37);
     });
-    for (const door of this.sections.get(this.activeSectionId)?.view.doorEndpoints ?? []) {
+    // Doors of other sections can be seen through an open door.
+    for (const door of this.doors.values()) {
+      if (door.isMoving) {
+        this.refreshShadows(door.sectionId);
+      }
       door.update(deltaSeconds);
     }
   }

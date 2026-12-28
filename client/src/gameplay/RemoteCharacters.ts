@@ -1,9 +1,11 @@
-import { CapsuleGeometry, Group, MathUtils, Mesh, MeshBasicMaterial, MeshStandardMaterial, SphereGeometry, Vector3 } from "three";
-import type { Scene } from "three";
+import { MathUtils, Vector3 } from "three";
+import type { Group, Scene } from "three";
 import type { AudibleMonster } from "../audio/AudioManager";
 import type { EntitySnapshot } from "../network/messages";
 import type { EntityState, PlayerRole } from "../world/types";
+import { HumanBody } from "./HumanBody";
 import { MonsterBody } from "./MonsterBody";
+import { toYawPitch } from "./orientation";
 
 /** Slightly longer than the 100 ms snapshot interval, so a late snapshot does not stop the motion. */
 const INTERPOLATION_SECONDS = 0.12;
@@ -11,14 +13,14 @@ const INTERPOLATION_SECONDS = 0.12;
 interface RemoteCharacter {
   readonly root: Group;
   readonly role: PlayerRole;
-  readonly monster: MonsterBody | null;
-  readonly lamp: Mesh | null;
+  readonly body: MonsterBody | HumanBody;
   state: EntityState;
   speed: number;
   readonly from: Vector3;
   readonly to: Vector3;
   fromYaw: number;
   toYaw: number;
+  pitch: number;
   elapsed: number;
   revision: number;
   sectionId: string;
@@ -27,10 +29,6 @@ interface RemoteCharacter {
 /** Interpolated bodies of the other players and monsters the server reports as visible. */
 export class RemoteCharacters {
   private readonly characters = new Map<string, RemoteCharacter>();
-  private readonly geometry = new CapsuleGeometry(0.3, 1.2, 4, 8);
-  private readonly lampGeometry = new SphereGeometry(0.07, 8, 6);
-  private readonly lampMaterial = new MeshBasicMaterial({ color: 0xfff3cf });
-  private readonly material = new MeshStandardMaterial({ color: 0x9b6f72, roughness: 0.85 });
 
   public constructor(private readonly scene: Scene) {}
 
@@ -46,15 +44,54 @@ export class RemoteCharacters {
     }
   }
 
-  public update(deltaSeconds: number, activeSectionId: string): void {
+  public update(deltaSeconds: number): void {
     for (const player of this.characters.values()) {
       player.elapsed += deltaSeconds;
       const progress = Math.min(1, player.elapsed / INTERPOLATION_SECONDS);
       player.root.position.lerpVectors(player.from, player.to, progress);
       player.root.rotation.y = player.fromYaw + shortestAngle(player.fromYaw, player.toYaw) * progress;
-      player.root.visible = player.sectionId === activeSectionId;
-      player.monster?.update(deltaSeconds, progress < 1 ? player.speed : 0, player.state);
+      const speed = progress < 1 ? player.speed : 0;
+      if (player.body instanceof HumanBody) {
+        player.body.update(deltaSeconds, speed, player.pitch);
+      } else {
+        player.body.update(deltaSeconds, speed, player.state);
+      }
     }
+  }
+
+  public setCaught(id: string): void {
+    const body = this.characters.get(id)?.body;
+    if (body instanceof HumanBody) {
+      body.setCaught();
+    }
+  }
+
+  /** Draws one body of each kind while the page loads, because building their shaders later freezes the game. */
+  public warmUp(draw: () => void): void {
+    const human = new HumanBody("warm-up");
+    human.setFlashlight(true);
+    const roots = [human.root, new MonsterBody().root];
+    for (const root of roots) {
+      root.traverse((object) => {
+        object.frustumCulled = false;
+      });
+    }
+    this.scene.add(...roots);
+    draw();
+    this.scene.remove(...roots);
+    human.dispose();
+  }
+
+  /** Shows the characters of one section only: all sections share the same coordinates. */
+  public show(sectionId: string): void {
+    for (const player of this.characters.values()) {
+      player.root.visible = player.sectionId === sectionId;
+    }
+  }
+
+  /** Sections where somebody casts a moving shadow. */
+  public get occupiedSections(): ReadonlySet<string> {
+    return new Set([...this.characters.values()].map((character) => character.sectionId));
   }
 
   /** Monsters in a section, for sound. */
@@ -70,15 +107,11 @@ export class RemoteCharacters {
 
   public dispose(): void {
     this.clear();
-    this.geometry.dispose();
-    this.lampGeometry.dispose();
-    this.lampMaterial.dispose();
-    this.material.dispose();
   }
 
   private applyEntity(entity: EntitySnapshot): void {
     const { localPosition, localRotation, sectionId } = entity.position;
-    const yaw = 2 * Math.atan2(localRotation.y, localRotation.w);
+    const { yaw, pitch } = toYawPitch(localRotation);
     let player = this.characters.get(entity.entityId);
     if (player !== undefined && entity.revision <= player.revision) {
       return;
@@ -88,21 +121,21 @@ export class RemoteCharacters {
       player = undefined;
     }
     if (player === undefined) {
-      const monster = entity.role === "Monster" ? new MonsterBody() : null;
-      const root = monster?.root ?? this.createHuman();
+      const body = entity.role === "Monster" ? new MonsterBody() : new HumanBody(entity.entityId);
+      const { root } = body;
       root.name = `character:${entity.entityId}`;
       this.scene.add(root);
       player = {
         root,
         role: entity.role,
-        monster,
-        lamp: root.getObjectByName("lamp") as Mesh | undefined ?? null,
+        body,
         state: entity.state,
         speed: 0,
         from: new Vector3(),
         to: new Vector3(),
         fromYaw: yaw,
         toYaw: yaw,
+        pitch,
         elapsed: 0,
         revision: 0,
         sectionId: "",
@@ -112,6 +145,7 @@ export class RemoteCharacters {
 
     player.to.set(localPosition.x, localPosition.y, localPosition.z);
     player.toYaw = yaw;
+    player.pitch = pitch;
     if (player.sectionId === sectionId) {
       player.speed = player.root.position.distanceTo(player.to) / INTERPOLATION_SECONDS;
       player.from.copy(player.root.position);
@@ -122,8 +156,8 @@ export class RemoteCharacters {
     }
     player.elapsed = 0;
     player.state = entity.state;
-    if (player.lamp !== null) {
-      player.lamp.visible = entity.flashlightOn;
+    if (player.body instanceof HumanBody) {
+      player.body.setFlashlight(entity.flashlightOn);
     }
     player.revision = entity.revision;
     player.sectionId = sectionId;
@@ -131,19 +165,10 @@ export class RemoteCharacters {
 
   private remove(id: string, character: RemoteCharacter): void {
     this.scene.remove(character.root);
+    if (character.body instanceof HumanBody) {
+      character.body.dispose();
+    }
     this.characters.delete(id);
-  }
-
-  private createHuman(): Group {
-    const root = new Group();
-    const capsule = new Mesh(this.geometry, this.material);
-    capsule.position.y = 0.9;
-    capsule.castShadow = true;
-    const lamp = new Mesh(this.lampGeometry, this.lampMaterial);
-    lamp.name = "lamp";
-    lamp.position.set(0.2, 1.3, -0.32);
-    root.add(capsule, lamp);
-    return root;
   }
 }
 

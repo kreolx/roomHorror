@@ -22,6 +22,19 @@ a.send("player.ready", { ready: true });
 b.send("player.ready", { ready: true });
 await until("both players are in the running match", () => a.state && b.state && a.entities.length === 1);
 
+// --- a box is searched once, and everyone nearby sees it open
+const box = [...a.crates.values()]
+  .filter((crate) => crate.sectionId === a.sectionId)
+  .sort((l, r) => Math.abs(l.localPosition.z) - Math.abs(r.localPosition.z))[0];
+await a.walkTo(Math.sign(box.localPosition.x) * 0.8, box.localPosition.z);
+await sleep(200);
+a.send("crate.open", { crateId: box.crateId });
+await until("both see the searched box", () => [a, b].every((p) => p.crates.get(box.crateId).opened));
+await until("the finder learns what was inside", () => a.crateResults.length === 1);
+assert.equal(b.crateResults.length, 0);
+assert.equal(a.inventory.length, a.crateResults[0].itemType === null ? 0 : 1);
+await a.walkTo(0, box.localPosition.z);
+
 // --- door: A holds it, B walks through while it is blocked
 const door = a.world().doors
   .filter((candidate) => candidate.x < 0 && a.doors.get(candidate.id).linkId === null)
@@ -58,7 +71,7 @@ for (const floor of [9, 8]) {
   a.send("elevator.request", { direction: "down" });
   a.send("elevator.request", { direction: "down" });
   await until(`the elevator arrives at floor ${floor}`, () => a.sectionId === `corridor:${floor}`);
-  await until("the fuse has burned out", () => a.inventory.length === 0 && a.sounds.includes("FuseBurned"));
+  await until("the fuse has burned out", () => !a.hasFuse && a.sounds.includes("FuseBurned"));
   await until("the elevator is ready again", () => a.elevators.get(`corridor:${floor}:elevator`).state === "Idle");
   a.send("elevator.request", { direction: "down" });
   await until("without a fuse it stays", () => lastCode() === "FUSE_REQUIRED");

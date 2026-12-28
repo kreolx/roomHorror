@@ -6,6 +6,8 @@ export interface TouchInputSnapshot {
   readonly interactPressed: boolean;
   readonly interactHeld: boolean;
   readonly flashlightPressed: boolean;
+  readonly batteryPressed: boolean;
+  readonly waterPressed: boolean;
   readonly elevatorUpPressed: boolean;
   readonly elevatorDownPressed: boolean;
 }
@@ -28,6 +30,10 @@ export class TouchControls {
   private interactPressed = false;
   private interactHeld = false;
   private flashlightPressed = false;
+  private batteryPressed = false;
+  private waterPressed = false;
+  private readonly batteryButton: HTMLButtonElement;
+  private readonly waterButton: HTMLButtonElement;
   private elevatorUpPressed = false;
   private elevatorDownPressed = false;
   private readonly elevatorButtons: HTMLButtonElement[];
@@ -44,6 +50,8 @@ export class TouchControls {
       <div class="touch-actions">
         <button class="touch-button touch-elevator-up" type="button" aria-label="Elevator up" hidden>▲ UP</button>
         <button class="touch-button touch-elevator-down" type="button" aria-label="Elevator down" hidden>▼ DOWN</button>
+        <button class="touch-button touch-battery" type="button" aria-label="Insert a battery" hidden>BATTERY</button>
+        <button class="touch-button touch-water" type="button" aria-label="Drink water" hidden>WATER</button>
         <button class="touch-button touch-interact" type="button" aria-label="Interact">INTERACT</button>
         <button class="touch-button touch-flashlight" type="button" aria-label="Toggle flashlight">LIGHT</button>
         <button class="touch-button touch-sprint" type="button" aria-label="Hold to sprint">SPRINT</button>
@@ -58,7 +66,9 @@ export class TouchControls {
     const sprint = this.root.querySelector<HTMLButtonElement>(".touch-sprint");
     const elevatorUp = this.root.querySelector<HTMLButtonElement>(".touch-elevator-up");
     const elevatorDown = this.root.querySelector<HTMLButtonElement>(".touch-elevator-down");
-    if (joystick === null || knob === null || lookZone === null || interact === null || flashlight === null || sprint === null
+    const battery = this.root.querySelector<HTMLButtonElement>(".touch-battery");
+    const water = this.root.querySelector<HTMLButtonElement>(".touch-water");
+    if (battery === null || water === null || joystick === null || knob === null || lookZone === null || interact === null || flashlight === null || sprint === null
       || elevatorUp === null || elevatorDown === null) {
       throw new Error("Touch control markup could not be initialized.");
     }
@@ -70,6 +80,14 @@ export class TouchControls {
     this.bindInteractButton(interact);
     this.bindActionButton(flashlight, () => {
       this.flashlightPressed = true;
+    });
+    this.batteryButton = battery;
+    this.bindActionButton(battery, () => {
+      this.batteryPressed = true;
+    });
+    this.waterButton = water;
+    this.bindActionButton(water, () => {
+      this.waterPressed = true;
     });
     this.elevatorButtons = [elevatorUp, elevatorDown];
     this.bindActionButton(elevatorUp, () => {
@@ -105,6 +123,11 @@ export class TouchControls {
     }
   }
 
+  public setSupplies(batteries: number, water: number): void {
+    this.batteryButton.hidden = batteries === 0;
+    this.waterButton.hidden = water === 0;
+  }
+
   public consumeSnapshot(): TouchInputSnapshot {
     const snapshot: TouchInputSnapshot = {
       forward: this.isActive ? this.forward : 0,
@@ -117,6 +140,8 @@ export class TouchControls {
       interactPressed: this.isActive && this.interactPressed,
       interactHeld: this.isActive && this.interactHeld,
       flashlightPressed: this.isActive && this.flashlightPressed,
+      batteryPressed: this.isActive && this.batteryPressed,
+      waterPressed: this.isActive && this.waterPressed,
       elevatorUpPressed: this.isActive && this.elevatorUpPressed,
       elevatorDownPressed: this.isActive && this.elevatorDownPressed,
     };
@@ -124,6 +149,8 @@ export class TouchControls {
     this.lookY = 0;
     this.interactPressed = false;
     this.flashlightPressed = false;
+    this.batteryPressed = false;
+    this.waterPressed = false;
     this.elevatorUpPressed = false;
     this.elevatorDownPressed = false;
     return snapshot;
@@ -299,6 +326,8 @@ export class TouchControls {
     this.interactPressed = false;
     this.interactHeld = false;
     this.flashlightPressed = false;
+    this.batteryPressed = false;
+    this.waterPressed = false;
     this.elevatorUpPressed = false;
     this.elevatorDownPressed = false;
     this.joystickKnob.style.transform = "translate(0px, 0px)";

@@ -1,4 +1,4 @@
-import type { Group, PointLight } from "three";
+import type { Group, Material, PointLight } from "three";
 
 export type DoorState = "Closed" | "Opening" | "Open" | "Closing" | "Blocked";
 export type SectionType = "Apartment" | "Corridor";
@@ -38,7 +38,14 @@ export interface DoorEndpointView {
   readonly localRotation: QuaternionPayload;
   readonly state: DoorState;
   readonly root: Group;
-  setState(state: DoorState): void;
+  /** The latest link; the door on its other side has the same one. */
+  readonly linkId: string | null;
+  readonly isAjar: boolean;
+  readonly isMoving: boolean;
+  /** Fills the open doorway with the picture of what is behind it. */
+  readonly passage: { material: Material };
+  setPassable(isPassable: boolean): void;
+  setState(state: DoorState, linkId: string | null): void;
   update(deltaSeconds: number): void;
 }
 

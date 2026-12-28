@@ -17,6 +17,8 @@ export interface RoomPlayerSummary {
   playerId: string;
   role: PlayerRole;
   isReady: boolean;
+  /** Null for a player without a profile. */
+  name: string | null;
 }
 
 export interface RoomSummaryResponse {
@@ -53,15 +55,7 @@ export function joinRoom(code: string, role: PlayerRole): Promise<RoomJoinRespon
 }
 
 export async function getRoomSummary(code: string): Promise<RoomSummaryResponse> {
-  const response = await fetch(`${requestOrigin}/api/rooms/${encodeURIComponent(normalizeRoomCode(code))}`, {
-    headers: { Accept: "application/json" },
-    cache: "no-store",
-  });
-  const body = await readJson(response);
-  if (!response.ok) {
-    throw new LobbyApiError(errorMessage(body, response.status), response.status);
-  }
-  return body as RoomSummaryResponse;
+  return requestJson<RoomSummaryResponse>("GET", `/api/rooms/${encodeURIComponent(normalizeRoomCode(code))}`);
 }
 
 export function realtimeUrl(webSocketPath: string): string {
@@ -81,22 +75,26 @@ async function postJson<T>(
   body: unknown,
   validate: (value: unknown) => value is T,
 ): Promise<T> {
+  const responseBody = await requestJson<unknown>("POST", path, body);
+  if (!validate(responseBody)) {
+    throw new Error("The server returned an invalid room response.");
+  }
+  return responseBody;
+}
+
+/** Calls the lobby API; an error answer becomes a LobbyApiError with the text of the server. */
+export async function requestJson<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<T> {
   const response = await fetch(`${requestOrigin}${path}`, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
+    method,
+    headers: { Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+    cache: "no-store",
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const responseBody = await readJson(response);
   if (!response.ok) {
     throw new LobbyApiError(errorMessage(responseBody, response.status), response.status);
   }
-  if (!validate(responseBody)) {
-    throw new Error("The server returned an invalid room response.");
-  }
-  return responseBody;
+  return responseBody as T;
 }
 
 async function readJson(response: Response): Promise<unknown> {
@@ -118,7 +116,7 @@ function errorMessage(body: unknown, status: number): string {
       return value;
     }
   }
-  return `Room request failed with HTTP ${status}.`;
+  return `Request failed with HTTP ${status}.`;
 }
 
 function isRoomJoinResponse(value: unknown): value is RoomJoinResponse {

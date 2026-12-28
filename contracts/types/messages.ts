@@ -35,6 +35,8 @@ export const EventType = {
   PlayerState: "player.state",
   WorldSound: "world.sound",
   ItemState: "item.state",
+  CrateState: "crate.state",
+  CrateResult: "crate.result",
   DoorState: "door.state",
   ElevatorState: "elevator.state",
   InventoryChanged: "inventory.changed",
@@ -42,6 +44,7 @@ export const EventType = {
   PlayerRoleChanged: "player.roleChanged",
   PlayerEscaped: "player.escaped",
   MatchFinished: "match.finished",
+  RewardGranted: "reward.granted",
   ErrorCommandRejected: "error.commandRejected",
   Pong: "pong",
 } as const;
@@ -196,6 +199,8 @@ export interface PlayerStatePayload {
   sprintExhausted: boolean;
   status: PlayerStatus;
   flashlightOn: boolean;
+  /** From 0 to 100; at 0 the flashlight switches itself off. */
+  flashlightCharge: number;
   /** Remaining blindness of a player who is a monster. */
   blindedSeconds: number;
   /** Integer; humans who are still playing or choosing after a catch. */
@@ -209,6 +214,20 @@ export interface ItemStatePayload {
   localPosition: Vector3;
   /** False when the item has been taken. */
   available: boolean;
+}
+
+export interface CrateStatePayload {
+  crateId: string;
+  sectionId: string;
+  localPosition: Vector3;
+  /** True when the box has been searched. */
+  opened: boolean;
+}
+
+/** What the recipient has found; null means that the box was empty. */
+export interface CrateResultPayload {
+  crateId: string;
+  itemType: string | null;
 }
 
 export interface WorldSoundPayload {
@@ -264,6 +283,12 @@ export interface MatchFinishedPayload {
   escapedPlayerIds: string[];
 }
 
+/** Coins the recipient has just earned. */
+export interface RewardGrantedPayload {
+  reason: string;
+  coins: number;
+}
+
 export interface ErrorCommandRejectedPayload {
   commandId: string;
   code: string;
@@ -294,6 +319,8 @@ export interface EventPayloadMap {
   "world.teleport": WorldTeleportPayload;
   "entity.snapshot": EntitySnapshotPayload;
   "player.state": PlayerStatePayload;
+  "crate.state": CrateStatePayload;
+  "crate.result": CrateResultPayload;
   "world.sound": WorldSoundPayload;
   "item.state": ItemStatePayload;
   "door.state": DoorStatePayload;
@@ -303,6 +330,7 @@ export interface EventPayloadMap {
   "player.roleChanged": PlayerRoleChangedPayload;
   "player.escaped": PlayerEscapedPayload;
   "match.finished": MatchFinishedPayload;
+  "reward.granted": RewardGrantedPayload;
   "error.commandRejected": ErrorCommandRejectedPayload;
   "pong": PongPayload;
 }

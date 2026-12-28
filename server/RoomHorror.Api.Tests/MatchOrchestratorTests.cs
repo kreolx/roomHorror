@@ -1,6 +1,7 @@
 using System.Net.WebSockets;
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
+using RoomHorror.Api.Economy;
 using RoomHorror.Api.Lobby;
 using RoomHorror.Api.Match;
 using RoomHorror.Api.Networking;
@@ -18,14 +19,13 @@ public sealed class MatchOrchestratorTests : IDisposable
     private readonly LobbyManager _lobby = new();
     private readonly EnvelopeSerializer _serializer = new();
     private readonly RoomJoinResponse _owner;
-    private readonly MatchOrchestrator _match;
+    private MatchOrchestrator _match;
     private readonly Dictionary<FakeConnection, long> _inputTicks = new();
 
     public MatchOrchestratorTests()
     {
         _owner = _lobby.CreateRoom(new CreateRoomRequest { StartFloor = 5 });
-        _match = new MatchOrchestrator(
-            _lobby.GetRequiredRoom(_owner.RoomCode), _lobby, _serializer, NullLogger<MatchOrchestrator>.Instance, QuietBalance, runTickLoop: false);
+        _match = CreateMatch(QuietBalance);
     }
 
     public void Dispose() => _match.Dispose();
@@ -272,6 +272,132 @@ public sealed class MatchOrchestratorTests : IDisposable
     }
 
     [Fact]
+    public void BoxIsEmptiedOnceAndItsBatteryChargesTheFlashlight()
+    {
+        FakeConnection player = StartSoloWith(CrateBalance with { CrateBatteryChance = 1f, FlashlightDrainPerSecond = 40f });
+        string[] crates = CratesNear(player);
+        WalkTo(player, -0.6, 0);
+        Send(player, "crate.open", new { crateId = crates[0] });
+        Assert.Equal("Battery", player.Last("crate.result").GetProperty("itemType").GetString());
+        Assert.True(player.Last("crate.state").GetProperty("opened").GetBoolean());
+        Assert.Equal(1, Quantity(player, "Battery"));
+
+        Send(player, "crate.open", new { crateId = crates[0] });
+        Assert.Equal("CRATE_NOT_AVAILABLE", LastRejection(player));
+        Send(player, "item.use", new { itemId = "Battery" });
+        Assert.Equal("ITEM_NOT_NEEDED", LastRejection(player));
+
+        Send(player, "flashlight.setEnabled", new { enabled = true });
+        for (int tick = 0; tick < 60; tick++)
+        {
+            _match.AdvanceTick();
+        }
+
+        Assert.Equal(0f, player.Last("player.state").GetProperty("flashlightCharge").GetSingle());
+        Assert.False(player.Last("player.state").GetProperty("flashlightOn").GetBoolean());
+        Send(player, "flashlight.setEnabled", new { enabled = true });
+        Assert.Equal("FLASHLIGHT_EMPTY", LastRejection(player));
+
+        Send(player, "item.use", new { itemId = "Battery" });
+        Assert.Equal(50f, player.Last("player.state").GetProperty("flashlightCharge").GetSingle());
+        Assert.Equal(0, Quantity(player, "Battery"));
+        Send(player, "item.use", new { itemId = "Battery" });
+        Assert.Equal("ITEM_NOT_OWNED", LastRejection(player));
+    }
+
+    [Fact]
+    public void WaterRestoresStaminaAndAFullBagLeavesTheBoxClosed()
+    {
+        FakeConnection player = StartSoloWith(CrateBalance with { CrateBatteryChance = 0f, CrateWaterChance = 1f, MaxSupplies = 1 });
+        string[] crates = CratesNear(player);
+        WalkTo(player, -0.6, 0);
+        Send(player, "crate.open", new { crateId = crates[0] });
+        WalkTo(player, 0.6, 0);
+        Send(player, "crate.open", new { crateId = crates[1] });
+        Assert.Equal("INVENTORY_FULL", LastRejection(player));
+        Send(player, "item.use", new { itemId = "Water" });
+        Assert.Equal("ITEM_NOT_NEEDED", LastRejection(player));
+
+        FaceYaw(player, 0);
+        for (int step = 0; step < 20; step++)
+        {
+            Move(player, forward: 0, strafe: step % 2 == 0 ? 1 : -1, sprint: true);
+            _match.AdvanceTick();
+        }
+
+        Assert.True(player.Last("player.state").GetProperty("stamina").GetSingle() < 90f);
+        Send(player, "item.use", new { itemId = "Water" });
+        Assert.Equal(100f, player.Last("player.state").GetProperty("stamina").GetSingle());
+        Send(player, "crate.open", new { crateId = crates[1] });
+        Assert.Equal(1, Quantity(player, "Water"));
+    }
+
+    [Fact]
+    public void EscapePaysForFloorsAndBringsEverythingHome()
+    {
+        var profiles = new ProfileStore(null, new EconomyConfig { EscapeRewardPerFloor = 15 });
+        string profileId = profiles.Create().Profile.Id;
+        profiles.Buy(profileId, "one", "Battery");
+        RoomJoinResponse join = _lobby.CreateRoom(new CreateRoomRequest { StartFloor = 2 }, new PlayerIdentity(profileId, "Anna"));
+        _match.Dispose();
+        _match = new MatchOrchestrator(
+            _lobby.GetRequiredRoom(join.RoomCode), _lobby, _serializer, NullLogger<MatchOrchestrator>.Instance,
+            CrateBalance with { CrateBatteryChance = 1f }, runTickLoop: false, profiles);
+        FakeConnection player = Connect(join);
+        Ready(player);
+        Assert.Equal(1, Quantity(player, "Battery"));
+        Assert.Equal(0, profiles.Find(profileId)!.Stash.Batteries);
+
+        WalkTo(player, -0.6, 0);
+        Send(player, "crate.open", new { crateId = CratesNear(player)[0] });
+        WalkTo(player, 0, 0);
+        FaceYaw(player, 0);
+        LeaveApartment(player, FindFuse(player));
+        WalkToZ(player, -18f);
+        Send(player, "elevator.request", new { direction = "down" });
+        Assert.Equal("corridor:1", SectionOf(player));
+        WalkToZ(player, 15f);
+        Send(player, "exit.use", new { });
+
+        PlayerProfile profile = profiles.Find(profileId)!;
+        Assert.Equal((85, 2, 1), (profile.Coins, profile.Stash.Batteries, profile.Escapes));
+        Assert.Equal(15, player.Last("reward.granted").GetProperty("coins").GetInt32());
+    }
+
+    [Fact]
+    public void SecondTabOfTheSameProfileEarnsNothing()
+    {
+        var identity = new PlayerIdentity("profile", "Anna");
+        RoomJoinResponse join = _lobby.CreateRoom(null, identity);
+        _lobby.JoinRoom(join.RoomCode, null, identity);
+
+        Assert.Single(_lobby.GetRequiredRoom(join.RoomCode).GetPlayers(), player => player.Name == "Anna");
+    }
+
+    [Fact]
+    public void ViewContinuesThroughADoor()
+    {
+        FakeConnection player = StartSolo();
+        OpenNearestDoor(player);
+        WalkTo(player, -1.3, PositionOf(player).GetProperty("z").GetDouble());
+        FaceYaw(player, (Math.PI / 2) + 0.2);
+        Walk(player, 160);
+        Assert.StartsWith("apartment:", SectionOf(player));
+
+        JsonElement prepared = player.All("world.sectionPrepare")
+            .Last(section => section.GetProperty("sectionId").GetString() == SectionOf(player));
+        JsonElement door = prepared.GetProperty("doorEndpoints").EnumerateArray()
+            .Single(candidate => LinkOf(player, candidate.GetProperty("endpointId").GetString()!) is not null);
+        JsonElement rotation = door.GetProperty("localRotation");
+        double doorYaw = 2 * Math.Atan2(rotation.GetProperty("y").GetDouble(), rotation.GetProperty("w").GetDouble());
+        JsonElement view = player.Last("player.state").GetProperty("position").GetProperty("localRotation");
+        double yaw = 2 * Math.Atan2(view.GetProperty("y").GetDouble(), view.GetProperty("w").GetDouble());
+
+        // A yaw of zero looks along -Z, and the inward normal of an unrotated door is +X.
+        Assert.Equal(0.2, Math.IEEERemainder(yaw - (doorYaw - (Math.PI / 2)), Math.Tau), 0.01);
+    }
+
+    [Fact]
     public void MonsterRidesWithoutAFuseOnlyWithoutHumans()
     {
         (FakeConnection human, FakeConnection monster) = StartHumanAndMonster();
@@ -312,6 +438,34 @@ public sealed class MatchOrchestratorTests : IDisposable
         connections.RemoveAbandoned(DateTimeOffset.UtcNow + ConnectionManager.LobbyDisconnectGrace + TimeSpan.FromSeconds(1));
         Assert.Null(_lobby.GetRoom(_owner.RoomCode));
     }
+
+    private static readonly GameBalanceConfig CrateBalance = QuietBalance with { CorridorCratesMin = 6, CorridorCratesMax = 6 };
+
+    private MatchOrchestrator CreateMatch(GameBalanceConfig balance) => new(
+        _lobby.GetRequiredRoom(_owner.RoomCode), _lobby, _serializer, NullLogger<MatchOrchestrator>.Instance, balance, runTickLoop: false);
+
+    private FakeConnection StartSoloWith(GameBalanceConfig balance)
+    {
+        _match.Dispose();
+        _match = CreateMatch(balance);
+        return StartSolo();
+    }
+
+    /// <summary>The two boxes in the middle of the corridor, the one at the left wall first.</summary>
+    private static string[] CratesNear(FakeConnection player) => player.All("crate.state")
+        .Where(crate => crate.GetProperty("localPosition").GetProperty("z").GetDouble() == 0)
+        .OrderBy(crate => crate.GetProperty("localPosition").GetProperty("x").GetDouble())
+        .Select(crate => crate.GetProperty("crateId").GetString()!)
+        .Distinct()
+        .ToArray();
+
+    private static int Quantity(FakeConnection player, string itemType) => player.Last("inventory.changed")
+        .GetProperty("items").EnumerateArray()
+        .Where(item => item.GetProperty("itemType").GetString() == itemType)
+        .Sum(item => item.GetProperty("quantity").GetInt32());
+
+    private static string? LastRejection(FakeConnection player) =>
+        player.Last("error.commandRejected").GetProperty("code").GetString();
 
     private MatchState State => _lobby.GetSummary(_owner.RoomCode).State;
 
@@ -478,10 +632,10 @@ public sealed class MatchOrchestratorTests : IDisposable
     private static JsonElement PositionOf(FakeConnection player) =>
         player.Last("player.state").GetProperty("position").GetProperty("localPosition");
 
-    private void Move(FakeConnection player, float forward, float lookX = 0, float lookY = 0)
+    private void Move(FakeConnection player, float forward, float lookX = 0, float lookY = 0, float strafe = 0, bool sprint = false)
     {
         long tick = _inputTicks[player] = _inputTicks.GetValueOrDefault(player) + 1;
-        Send(player, "input.move", new { forward, strafe = 0f, look = new { x = lookX, y = lookY }, sprint = false, tick });
+        Send(player, "input.move", new { forward, strafe, look = new { x = lookX, y = lookY }, sprint, tick });
     }
 
     private void Send(FakeConnection connection, string type, object payload) =>

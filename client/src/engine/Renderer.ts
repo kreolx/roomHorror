@@ -7,6 +7,7 @@ import {
   SRGBColorSpace,
   WebGLRenderer,
 } from "three";
+import type { FramebufferTexture, Vector2, Vector4 } from "three";
 import type { QualityProfile } from "./QualityProfiles";
 
 export interface RenderFrame {
@@ -59,6 +60,23 @@ export class Renderer {
 
   public get currentQuality(): QualityProfile | null {
     return this.quality;
+  }
+
+  public drawingBufferSize(size: Vector2): Vector2 {
+    return this.webglRenderer.getDrawingBufferSize(size);
+  }
+
+  /**
+   * Draws a part of an extra picture (in CSS pixels from the bottom left corner) and copies the screen to a texture.
+   * Call it from the frame update: the main picture is drawn over it. Unlike a render target it needs no
+   * second variant of every shader, which would freeze the game for a moment.
+   */
+  public renderTo(texture: FramebufferTexture, area: Vector4, scene: Scene, camera: PerspectiveCamera): void {
+    this.webglRenderer.setScissor(area);
+    this.webglRenderer.setScissorTest(true);
+    this.webglRenderer.render(scene, camera);
+    this.webglRenderer.setScissorTest(false);
+    this.webglRenderer.copyFramebufferToTexture(texture);
   }
 
   public setQuality(profile: QualityProfile): void {

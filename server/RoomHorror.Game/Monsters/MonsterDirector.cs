@@ -105,7 +105,8 @@ public sealed class MonsterDirector
     public void Hear(string sectionId, Vector3 position)
     {
         foreach (Monster monster in _monsters.Where(monster =>
-                     monster.State is MonsterState.Patrol or MonsterState.Search && monster.SectionId == sectionId))
+                     monster.State is MonsterState.Patrol or MonsterState.Search && monster.SectionId == sectionId &&
+                     !monster.Condition.IsFrightened))
         {
             Investigate(monster, position);
         }
@@ -196,7 +197,16 @@ public sealed class MonsterDirector
         }
 
         monster.SinceSeen += StepSeconds;
-        if (FindVisible(monster, humans) is { } seen)
+        bool wasFleeing = monster.IsFleeing;
+        monster.IsFleeing = monster.Condition.IsFrightened;
+        if (monster.IsFleeing)
+        {
+            if (!wasFleeing)
+            {
+                Flee(monster, humans);
+            }
+        }
+        else if (FindVisible(monster, humans) is { } seen)
         {
             if (monster.State != MonsterState.Chase)
             {
@@ -239,6 +249,24 @@ public sealed class MonsterDirector
             monster.ReturnDelay = float.Lerp(
                 _config.MonsterReturnMinSeconds, _config.MonsterReturnMaxSeconds, _random.NextSingle());
         }
+    }
+
+    /// <summary>Sends a frightened monster out through a door on the side away from the nearest human.</summary>
+    private void Flee(Monster monster, IReadOnlyList<HumanPresence> humans)
+    {
+        Enter(monster, MonsterState.Patrol);
+        monster.TargetId = null;
+        Vector3 position = monster.Movement.Position;
+        Vector3 threat = humans.Where(human => human.SectionId == monster.SectionId)
+            .Select(human => human.Position)
+            .OrderBy(human => Vector3.Distance(human, position))
+            .FirstOrDefault(position);
+        DoorEndpoint door = DoorsOf(_world.Sections[monster.SectionId])
+            .OrderBy(door => Vector3.Dot(door.LocalTransform.LocalPosition - position, position - threat) <= 0f)
+            .ThenBy(door => Vector3.Distance(door.LocalTransform.LocalPosition, position))
+            .First();
+        GoThrough(monster, door);
+        monster.KnockRemaining = 0f; // No manners now.
     }
 
     private void FollowLostTarget(Monster monster, IReadOnlyList<HumanPresence> humans)
@@ -376,10 +404,13 @@ public sealed class MonsterDirector
             : SectionNavigator.NextWaypoint(section.SectionType, monster.Movement.Position, target);
         float misalignment = TurnTo(monster, waypoint);
         float distance = Vector3.Distance(monster.Movement.Position, waypoint);
+        bool isChasing = monster.State == MonsterState.Chase;
         var intent = new MovementIntent(
-            misalignment > 0.6f ? 0f : MathF.Min(1f, distance / (_config.WalkSpeed * StepSeconds)),
+            misalignment > 0.6f
+                ? 0f
+                : MathF.Min(isChasing ? _config.ChaseSpeedFactor : 1f, distance / (_config.WalkSpeed * StepSeconds)),
             0f,
-            monster.State == MonsterState.Chase && Vector3.Distance(monster.Movement.Position, target) > 0.5f);
+            monster.IsFleeing || (isChasing && Vector3.Distance(monster.Movement.Position, target) > 0.5f));
         monster.Movement = MovementSimulator.Step(
             section.SectionType, DoorsOf(section), monster.Movement, monster.Yaw, intent, _config, out DoorEndpoint? crossed);
         if (crossed is not null)

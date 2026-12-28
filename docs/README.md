@@ -32,7 +32,7 @@ npm run dev
 
 Игра открывается на `http://localhost:5173`; друзья в локальной сети заходят по адресу компьютера. Запросы к серверу идут через прокси Vite; другой адрес сервера задаётся переменной `VITE_SERVER_URL`.
 
-Проверки: `dotnet test` в корне, `npm run typecheck` в `client`, и сценарии через настоящий WebSocket при запущенном сервере: `npm run smoke` (два игрока, двери, лифт, побег) и `npm run smoke:monster` (приход монстра и поимка).
+Проверки: `dotnet test` в корне, `npm run typecheck` в `client`, и сценарии через настоящий WebSocket при запущенном сервере: `npm run smoke` (два игрока, двери, лифт, побег) `npm run smoke:monster` (приход монстра и поимка) и `npm run smoke:light` (защита фонарём).
 
 Баланс задаётся в секции `GameBalance` настроек сервера, все параметры перечислены в `server/RoomHorror.Game/Config/GameBalanceConfig.cs`. Например, монстр через 3 секунды:
 
@@ -41,6 +41,10 @@ dotnet run --project server/RoomHorror.Api -- --GameBalance:FirstMonsterDelaySec
 ```
 
 Для `npm run smoke` добавьте `--GameBalance:FuseBaseChance=1`, чтобы предохранитель лежал в первой же квартире, а задержку лучше сделать большой (1000), чтобы монстр не вмешался. Скорости и выносливость продублированы в `client/src/gameplay/movement.ts`: меняйте их вместе.
+
+### Профили, магазин и таблица лидеров
+
+Пока нет входа через Яндекс ID, у каждого браузера свой гостевой профиль: сервер выдаёт ему `HttpOnly`-cookie, а у себя хранит только хеш токена. Очистка cookie означает потерю профиля. Данные лежат в `data/profiles.json` в папке, из которой запущен сервер (путь пишется в лог при старте, меняется параметром `Storage:ProfilesPath`); этот файл не попадает в git. Цены и награды задаёт секция `Economy`, параметры перечислены в `server/RoomHorror.Api/Economy/EconomyConfig.cs`. Проверка: `npm run smoke:shop` на сервере с большой задержкой монстра и временным `Storage:ProfilesPath`.
 
 ## Технологическая основа
 

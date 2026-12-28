@@ -85,6 +85,33 @@
       .lobby-actions button { padding: 8px; border: 1px solid #38444d; background: #182129; color: #c3ced6; font-size: 11px; cursor: pointer; }
       .lobby-actions button:disabled { color: #77858f; cursor: default; }
       .lobby-ready { padding: 9px; border: 1px solid #4c6353; background: #1d2b22; color: #cfe3d5; font-size: 12px; cursor: pointer; }
+      #lobby { pointer-events: none; }
+      .profile-panel {
+        position: absolute; top: max(18px, env(safe-area-inset-top)); left: max(18px, env(safe-area-inset-left));
+        width: 330px; max-height: calc(100% - 36px); overflow: auto; padding: 16px; border: 1px solid rgba(164, 182, 196, 0.25);
+        background: rgba(7, 11, 16, 0.92); box-shadow: 0 10px 35px rgba(0, 0, 0, 0.35); color: #bac5cc; font-size: 12px; pointer-events: auto;
+      }
+      .profile-panel h2 { margin: 16px 0 8px; color: #edf1f4; font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase; }
+      .profile-panel p { margin: 8px 0 0; color: #8f9ca6; line-height: 1.4; }
+      .profile-name { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 6px; }
+      .profile-name input { min-width: 0; padding: 9px; border: 1px solid #38444d; border-radius: 0; background: #10171d; color: #edf1f4; }
+      .profile-panel button { padding: 8px 12px; border: 1px solid #38444d; background: #182129; color: #c3ced6; font-size: 11px; cursor: pointer; }
+      .profile-panel button:disabled { color: #77858f; cursor: default; }
+      .profile-panel .profile-coins { color: #bac5cc; }
+      .profile-coins strong { color: #ffc46b; font-size: 20px; font-variant-numeric: tabular-nums; }
+      .shop-items { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+      .shop-items li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px; background: #10171d; }
+      .shop-items li > div { display: grid; gap: 3px; }
+      .shop-items li span { color: #8f9ca6; font-size: 11px; }
+      .shop-items li strong { color: #edf1f4; }
+      .shop-items li .shop-owned { color: #b6d7c1; }
+      .shop-items button { white-space: nowrap; border-color: #6b5a35; color: #ffc46b; }
+      .leaders { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+      .leaders th { padding: 4px; color: #8f9ca6; font-size: 10px; font-weight: 400; text-align: right; }
+      .leaders td { padding: 5px 4px; border-top: 1px solid #1c252c; text-align: right; }
+      .leaders th:nth-child(2), .leaders td:nth-child(2), .leaders td[colspan] { text-align: left; }
+      .leaders td:nth-child(2) { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .leaders .is-you td { background: #1d2b22; color: #cfe3d5; }
       .lobby-note { margin: 12px 0 0 !important; line-height: 1.4; }
 
       .touch-look-zone { position: absolute; top: 0; right: 0; bottom: 0; width: 58%; pointer-events: auto; touch-action: none; }
@@ -111,6 +138,7 @@
       .touch-sprint { grid-column: 1 / -1; min-height: 50px; }
 
       .hud-fuse.is-ready .hud-meter-label { color: #ffc46b; }
+      .hud-flashlight.is-low .hud-meter-label { color: #d59a86; }
       .hud-objective { max-width: 220px; margin-top: 6px; color: #cbb8a4; font-size: 11px; letter-spacing: 0.03em; text-transform: none; }
       .match-glare { position: absolute; inset: 0; background: #fffdf2; opacity: 0; pointer-events: none; }
       .match-overlay {
@@ -134,7 +162,8 @@
       .fatal-error { color: #efb4a4 !important; white-space: pre-wrap; }
 
       @media (max-width: 700px) {
-        .lobby-panel { width: 210px; padding: 12px; }
+        #lobby { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 12px; padding: 12px; overflow: auto; }
+        .lobby-panel, .profile-panel { position: static; flex: none; width: 100%; max-height: none; }
         .hud-help { display: none; }
         .hud-status { left: auto; right: max(12px, env(safe-area-inset-right)); top: max(18px, env(safe-area-inset-top)); bottom: auto; width: 160px; padding: 8px; }
         .hud-floor { padding: 6px 9px; }
@@ -153,7 +182,7 @@
   <body>
     <div id="app">
       <div id="canvas-mount"><canvas id="game-canvas" tabindex="0" aria-label="Room Horror game view"></canvas></div>
-      <div id="hud"></div>
+      <div id="hud" hidden></div>
       <div id="lobby"></div>
       <div id="touch-controls" hidden></div>
       <div id="recovery-overlay" class="recovery-overlay" role="alert" hidden>

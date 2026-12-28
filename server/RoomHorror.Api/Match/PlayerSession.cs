@@ -1,4 +1,5 @@
 using System.Numerics;
+using RoomHorror.Api.Economy;
 using RoomHorror.Api.Networking;
 using RoomHorror.Api.Protocol;
 using RoomHorror.Game.Config;
@@ -11,13 +12,27 @@ namespace RoomHorror.Api.Match;
 internal readonly record struct PlayerInput(long Tick, MovementIntent Intent, float LookX, float LookY);
 
 /// <summary>The authoritative state of one participant of a match.</summary>
-internal sealed class PlayerSession(string playerId, PlayerRole role, GameBalanceConfig balance)
+internal sealed class PlayerSession(string playerId, PlayerRole role, GameBalanceConfig balance, string? profileId = null)
 {
     public string PlayerId { get; } = playerId;
+    /// <summary>The wallet and the stash of the player; null for players without a profile.</summary>
+    public string? ProfileId { get; } = profileId;
+
+    /// <summary>What the player took from the stash; null when nothing has to be returned.</summary>
+    public Supplies? BroughtSupplies { get; set; }
+
+    /// <summary>Whether a victory of the monsters is also an achievement of this player.</summary>
+    public bool HasHunted { get; set; } = role == PlayerRole.Monster;
+
     public PlayerRole Role { get; set; } = role;
     public PlayerStatus Status { get; set; } = PlayerStatus.Active;
     public MonsterCondition MonsterCondition { get; } = new(balance);
     public bool FlashlightOn { get; set; }
+    public float FlashlightCharge { get; set; } = balance.FlashlightChargeMax;
+
+    /// <summary>The strength of the light from 0 to 1; it falls when the battery is almost empty.</summary>
+    public float LightPower => Math.Clamp(FlashlightCharge / balance.FlashlightDimCharge, 0f, 1f);
+
     public bool IsRunning { get; set; }
 
     /// <summary>Whether the player still decides the outcome of the match as a human.</summary>
@@ -30,6 +45,8 @@ internal sealed class PlayerSession(string playerId, PlayerRole role, GameBalanc
 
     /// <summary>The elevator fuse the player carries; there is room for only one.</summary>
     public string? CarriedFuseId { get; set; }
+    public int Batteries { get; set; }
+    public int Water { get; set; }
     public long InventoryRevision { get; set; }
     public IPlayerConnection? Connection { get; set; }
 

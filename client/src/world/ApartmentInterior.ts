@@ -59,8 +59,8 @@ export class ApartmentInterior {
     floorRug.rotation.y = (((variant >>> 8) % 9) - 4) * 0.02;
     group.add(floorRug);
     // A carpet on the wall above the sofa.
-    const wallRug = this.rug(pick(this.rugs, (variant >>> 4) + 1), [1.5, 0.02, 1.15]);
-    wallRug.rotation.set(0, Math.PI / 2, Math.PI / 2, "YXZ");
+    const wallRug = this.rug(pick(this.rugs, (variant >>> 4) + 1), [1.15, 0.02, 1.5]);
+    wallRug.rotation.z = Math.PI / 2; // The pattern turns from the ceiling into the room.
     wallRug.position.set(HALF - WALL / 2 - 0.015, 1.62, -1.6);
     group.add(wallRug);
     this.addChandelier(group);
@@ -225,6 +225,10 @@ export class ApartmentInterior {
     chandelier.shadow.mapSize.set(512, 512);
     chandelier.shadow.camera.near = 0.15;
     chandelier.shadow.bias = -0.004;
+    // Six pictures of the room per frame are too expensive for furniture that never moves: SectionManager asks
+    // for new shadows only when something does.
+    chandelier.shadow.autoUpdate = false;
+    chandelier.shadow.needsUpdate = true;
     const street = new PointLight(0x8b9aa6, 1.6, 4, 1.6);
     street.position.set(0, 1.75, -HALF + 0.35);
     group.add(chandelier, street);

@@ -11,7 +11,7 @@ public sealed class LobbyManager
     private const string InviteAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private readonly ConcurrentDictionary<string, Room> _rooms = new(StringComparer.OrdinalIgnoreCase);
 
-    public RoomJoinResponse CreateRoom(CreateRoomRequest? request = null)
+    public RoomJoinResponse CreateRoom(CreateRoomRequest? request = null, PlayerIdentity? identity = null)
     {
         request ??= new CreateRoomRequest();
         if (request.StartFloor < 1)
@@ -29,7 +29,7 @@ public sealed class LobbyManager
         var room = new Room(code, playerId, request.StartFloor, CreateSeed());
         lock (room.SyncRoot)
         {
-            room.Players.Add(playerId, new RoomPlayer(playerId, request.Role));
+            room.Players.Add(playerId, new RoomPlayer(playerId, request.Role, identity));
         }
 
         if (!_rooms.TryAdd(code, room))
@@ -40,7 +40,7 @@ public sealed class LobbyManager
         return CreateJoinResponse(room, room.Players[playerId]);
     }
 
-    public RoomJoinResponse JoinRoom(string code, JoinRoomRequest? request = null)
+    public RoomJoinResponse JoinRoom(string code, JoinRoomRequest? request = null, PlayerIdentity? identity = null)
     {
         request ??= new JoinRoomRequest();
         if (!Enum.IsDefined(request.Role))
@@ -62,7 +62,12 @@ public sealed class LobbyManager
             }
 
             string playerId = NewPlayerId();
-            var player = new RoomPlayer(playerId, request.Role);
+
+
+            // A second tab of the same browser may play too, but nobody earns coins or uses a stash twice.
+            bool isAlreadyHere = identity is not null &&
+                room.Players.Values.Any(other => other.Identity?.ProfileId == identity.ProfileId);
+            var player = new RoomPlayer(playerId, request.Role, isAlreadyHere ? null : identity);
             room.Players.Add(playerId, player);
             return CreateJoinResponse(room, player);
         }

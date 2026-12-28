@@ -4,6 +4,7 @@ import type { InputMovePayload, PlayerStatePayload } from "../network/messages";
 import type { QuaternionPayload, WorldPosition } from "../world/types";
 import { LOOK_SENSITIVITY, MAX_PITCH, MAX_STAMINA, STEP_SECONDS, stepMovement } from "./movement";
 import type { MovementState, MovementWorld } from "./movement";
+import { toYawPitch } from "./orientation";
 
 const EYE_HEIGHT = 1.62;
 const MAX_PENDING_INPUTS = 60;
@@ -98,8 +99,11 @@ export class CharacterController {
     return commands;
   }
 
-  /** Applies a server teleport; returns false for a stale one. A player.state with the same revision follows it. */
-  public teleport(target: WorldPosition, teleportRevision: number): boolean {
+  /**
+   * Applies a server teleport; returns false for a stale one. A player.state with the same revision follows it.
+   * With a `cameFrom` position in the new section the camera glides from there instead of jumping.
+   */
+  public teleport(target: WorldPosition, teleportRevision: number, cameFrom: Vector3 | null = null): boolean {
     if (teleportRevision <= this.lastTeleportRevision) {
       return false;
     }
@@ -107,6 +111,9 @@ export class CharacterController {
     this.currentSectionId = target.sectionId;
     this.setOrientation(target.localRotation);
     this.moveTo(target.localPosition.x, target.localPosition.z);
+    if (cameFrom !== null) {
+      this.errorOffset.subVectors(cameFrom, this.position).setY(0).clampLength(0, MAX_SMOOTHED_ERROR);
+    }
     this.syncCamera();
     return true;
   }
@@ -116,21 +123,23 @@ export class CharacterController {
     if (state.teleportRevision !== this.lastTeleportRevision) {
       return;
     }
-    const predictedX = this.position.x;
-    const predictedZ = this.position.z;
+    const predicted = this.position.clone();
+    const interpolatedFrom = this.previousPosition.clone();
 
     this.pending = this.pending.filter((command) => command.tick > state.lastInputTick);
     this.position.set(state.position.localPosition.x, 0, state.position.localPosition.z);
     this.setOrientation(state.position.localRotation);
     this.stamina = state.stamina;
     this.sprintExhausted = state.sprintExhausted;
-    this.previousPosition.copy(this.position);
     for (const command of this.pending) {
       this.applyStep(command, world);
     }
 
-    this.errorOffset.x += predictedX - this.position.x;
-    this.errorOffset.z += predictedZ - this.position.z;
+    // The camera is between two steps now. Both of them move by the correction, and the offset hides it, so the
+    // picture does not jump; with a correct prediction nothing changes at all.
+    const correction = this.position.clone().sub(predicted);
+    this.previousPosition.copy(interpolatedFrom).add(correction);
+    this.errorOffset.sub(correction);
     if (this.errorOffset.length() > MAX_SMOOTHED_ERROR) {
       this.errorOffset.set(0, 0, 0);
     }
@@ -158,13 +167,9 @@ export class CharacterController {
   }
 
   private setOrientation(rotation: QuaternionPayload): void {
-    // The server composes yaw * pitch without roll, so half-angles separate cleanly.
-    this.yaw = MathUtils.euclideanModulo(2 * Math.atan2(rotation.y, rotation.w) + Math.PI, Math.PI * 2) - Math.PI;
-    const halfPitchSin = Math.hypot(rotation.x, rotation.z);
-    const pitchSign = Math.abs(rotation.w) > Math.abs(rotation.y)
-      ? Math.sign(rotation.x * rotation.w)
-      : -Math.sign(rotation.z * rotation.y);
-    this.pitch = clampPitch(pitchSign * 2 * Math.asin(Math.min(1, halfPitchSin)));
+    const { yaw, pitch } = toYawPitch(rotation);
+    this.yaw = MathUtils.euclideanModulo(yaw + Math.PI, Math.PI * 2) - Math.PI;
+    this.pitch = clampPitch(pitch);
   }
 
   private syncCamera(): void {

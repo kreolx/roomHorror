@@ -21,6 +21,9 @@ export class Player {
   rejections = [];
   sounds = [];
   items = new Map();
+  crates = new Map();
+  crateResults = [];
+  rewards = [];
   inventory = [];
   caught = null;
   finished = null;
@@ -31,6 +34,10 @@ export class Player {
   matchState = null;
   state = null;
   teleportRevision = 0;
+
+  get hasFuse() {
+    return this.inventory.some((item) => item.itemType === "Fuse");
+  }
 
   async connect(join) {
     this.id = join.playerId;
@@ -58,6 +65,9 @@ export class Player {
     if (type === "player.caught") this.caught = payload;
     if (type === "match.finished") this.finished = payload;
     if (type === "item.state") payload.available ? this.items.set(payload.itemId, payload) : this.items.delete(payload.itemId);
+    if (type === "reward.granted") this.rewards.push(payload);
+    if (type === "crate.state") this.crates.set(payload.crateId, payload);
+    if (type === "crate.result") this.crateResults.push(payload);
     if (type === "inventory.changed") this.inventory = payload.items;
     if (type === "world.sound") this.sounds.push(payload.sound);
     if (type === "world.teleport") this.teleportRevision = payload.teleportRevision;
@@ -146,7 +156,7 @@ export async function fetchFuse(player) {
       await player.walkTo(fuse.localPosition.x * 0.5, fuse.localPosition.z * 0.5);
       await sleep(200);
       player.send("item.pickup", { itemId: fuse.itemId });
-      await until("the fuse is picked up", () => player.inventory.length === 1);
+      await until("the fuse is picked up", () => player.hasFuse);
       await player.walkTo(0, 0);
     }
     await player.walkTo(-1.2, 0);

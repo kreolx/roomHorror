@@ -9,6 +9,8 @@
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "smoke": "node tests/smoke.mjs",
+    "smoke:shop": "node tests/shop.mjs",
+    "smoke:light": "node tests/light.mjs",
     "smoke:monster": "node tests/monster.mjs"
   },
   "dependencies": {

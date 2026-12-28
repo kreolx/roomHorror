@@ -99,6 +99,27 @@ export class AudioManager {
     this.burst(now + 0.05, { frequency: 3500, duration: 0.05, volume: 0.3 });
   }
 
+  /** Hands rummaging in cardboard. */
+  public searchBox(): void {
+    const now = this.context?.currentTime ?? 0;
+    for (const [delay, frequency] of [[0, 1500], [0.09, 2300], [0.21, 1100], [0.3, 2700]] as const) {
+      this.burst(now + delay, { frequency, duration: 0.08, volume: 0.45 });
+    }
+  }
+
+  public insertBattery(): void {
+    const now = this.context?.currentTime ?? 0;
+    this.burst(now, { frequency: 2600, duration: 0.03, volume: 0.6 });
+    this.burst(now + 0.16, { frequency: 1500, duration: 0.05, volume: 0.8 });
+  }
+
+  public drink(): void {
+    const now = this.context?.currentTime ?? 0;
+    for (let gulp = 0; gulp < 3; gulp += 1) {
+      this.tone(now + gulp * 0.28, { type: "sine", from: 190, to: 420, duration: 0.12, volume: 0.25 });
+    }
+  }
+
   /** The ride and the bang of the fuse at the end of it. */
   public fuseBurns(): void {
     const now = this.context?.currentTime ?? 0;

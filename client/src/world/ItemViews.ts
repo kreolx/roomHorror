@@ -2,9 +2,7 @@ import { CylinderGeometry, Group, Mesh, MeshStandardMaterial } from "three";
 import type { Scene, Vector3 } from "three";
 import type { ItemStatePayload } from "../network/messages";
 import { ITEM_PICKUP_DISTANCE } from "../gameplay/movement";
-
-/** Cosine of the angle from the view direction, about 45 degrees to each side. */
-const MIN_ITEM_FACING = 0.7;
+import { findNearestInView } from "./viewTargets";
 
 interface ItemView {
   readonly root: Group;
@@ -45,30 +43,28 @@ export class ItemViews {
     this.items.set(payload.itemId, { root, sectionId: payload.sectionId });
   }
 
-  public update(deltaSeconds: number, activeSectionId: string): void {
+  public update(deltaSeconds: number): void {
     this.time += deltaSeconds;
     this.glassMaterial.emissiveIntensity = 0.35 + 0.25 * Math.sin(this.time * 2.2);
+  }
+
+  /** Shows the items of one section only: all sections share the same coordinates. */
+  public show(sectionId: string): void {
     for (const item of this.items.values()) {
-      item.root.visible = item.sectionId === activeSectionId;
+      item.root.visible = item.sectionId === sectionId;
     }
   }
 
   /** Finds the nearest item of the section within reach that the player looks at. */
   public findInView(sectionId: string, position: Vector3, viewDirection: Vector3): string | null {
-    const viewLength = Math.hypot(viewDirection.x, viewDirection.z);
-    let nearestId: string | null = null;
-    let nearestDistance = ITEM_PICKUP_DISTANCE;
-    for (const [id, item] of this.items) {
-      const x = item.root.position.x - position.x;
-      const z = item.root.position.z - position.z;
-      const distance = Math.hypot(x, z);
-      const facing = (x * viewDirection.x + z * viewDirection.z) / (distance * viewLength);
-      if (item.sectionId === sectionId && distance < nearestDistance && (distance < 0.4 || facing > MIN_ITEM_FACING)) {
-        nearestId = id;
-        nearestDistance = distance;
-      }
-    }
-    return nearestId;
+    return findNearestInView(
+      [...this.items]
+        .filter(([, item]) => item.sectionId === sectionId)
+        .map(([id, item]) => [id, item.root.position] as const),
+      position,
+      viewDirection,
+      ITEM_PICKUP_DISTANCE,
+    );
   }
 
   public clear(): void {
