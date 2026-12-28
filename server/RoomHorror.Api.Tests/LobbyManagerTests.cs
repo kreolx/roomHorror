@@ -195,7 +195,7 @@ public sealed class LobbyManagerTests
         Assert.False(lobby.SetReady(owner.RoomCode, owner.PlayerId, true));
         Assert.False(lobby.AreAllPlayersReady(owner.RoomCode));
         Assert.Equal(MatchState.Running, lobby.GetSummary(owner.RoomCode).State);
-        Assert.Throws<InvalidOperationException>(() => lobby.JoinRoom(owner.RoomCode));
+        Assert.NotNull(lobby.JoinRoom(owner.RoomCode)); // Late players are welcome until the match is over.
     }
 
     [Fact]

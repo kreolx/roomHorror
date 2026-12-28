@@ -10,6 +10,11 @@
     <ProjectReference Include="..\RoomHorror.Game\RoomHorror.Game.csproj" />
   </ItemGroup>
 
+  <!-- Player profiles of a local run are not a part of the program. -->
+  <ItemGroup>
+    <Content Remove="data/**" />
+  </ItemGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="RoomHorror.Api.Tests" />
   </ItemGroup>

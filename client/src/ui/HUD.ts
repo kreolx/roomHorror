@@ -10,6 +10,8 @@ export interface HUDState {
   readonly connectionState: string;
   /** Empty outside of a match. */
   readonly objective: string;
+  /** Friends can join a running match with it. */
+  readonly roomCode: string;
   readonly hasFlashlight: boolean;
   readonly hasFuse: boolean;
   readonly batteries: number;
@@ -27,6 +29,7 @@ export class HUD {
   private readonly prompt: HTMLDivElement;
   private readonly help: HTMLDivElement;
   private readonly objective: HTMLDivElement;
+  private readonly roomCode: HTMLElement;
   private readonly fuse: HTMLDivElement;
   private readonly fuseValue: HTMLSpanElement;
   private readonly supplies: HTMLDivElement;
@@ -41,6 +44,7 @@ export class HUD {
         <strong>07</strong>
         <div class="hud-connection">OFFLINE</div>
         <div class="hud-objective"></div>
+        <div class="hud-room">Room code <strong class="hud-room-code"></strong></div>
       </div>
       <div class="hud-help"></div>
       <div class="hud-prompt" role="status" aria-live="polite"></div>
@@ -75,6 +79,7 @@ export class HUD {
     this.supplies = this.required<HTMLDivElement>(".hud-supplies");
     this.batteriesValue = this.required<HTMLSpanElement>(".hud-batteries-value");
     this.waterValue = this.required<HTMLSpanElement>(".hud-water-value");
+    this.roomCode = this.required<HTMLElement>(".hud-room-code");
     this.objective = this.required<HTMLDivElement>(".hud-objective");
   }
 
@@ -85,6 +90,7 @@ export class HUD {
     this.setFlashlight(state.flashlightCharge, state.flashlightEnabled);
     this.setConnectionState(state.connectionState);
     this.objective.textContent = state.objective;
+    this.roomCode.textContent = state.roomCode;
     this.flashlight.hidden = !state.hasFlashlight;
     this.fuse.hidden = !state.hasFlashlight; // Humans carry both, monsters neither.
     this.fuse.classList.toggle("is-ready", state.hasFuse);

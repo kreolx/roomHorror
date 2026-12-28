@@ -51,9 +51,10 @@ public sealed class LobbyManager
         Room room = GetRequiredRoom(code);
         lock (room.SyncRoot)
         {
-            if (room.State != MatchState.Waiting)
+            // A running match accepts late players too: otherwise a host who is ready first locks everyone out.
+            if (room.State == MatchState.Finished)
             {
-                throw new InvalidOperationException("The match has already started or the room was closed.");
+                throw new InvalidOperationException("This match is over. Create a new room.");
             }
 
             if (room.Players.Count >= Room.MaxPlayers)

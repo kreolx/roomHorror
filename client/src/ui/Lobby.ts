@@ -134,7 +134,7 @@ export class Lobby {
       this.playerList.hidden = true;
     } else if (state === "Waiting" && isNewRoom) {
       this.setReady(false);
-      this.setStatus("Share the code. The match starts when everyone in the room is ready.");
+      this.setStatus("Share the code. The match starts when everyone in the room is ready; friends can also join later.");
     } else if (state === "Loading") {
       this.setStatus("Loading world sections…");
     } else if (state === "Running") {
